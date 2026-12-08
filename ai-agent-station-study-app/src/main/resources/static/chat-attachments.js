@@ -94,6 +94,34 @@
     item.error = data.parseError || (item.status === 'failed' ? '无法读取这个文件' : '');
   }
 
+  async function addProjectSource(projectId, source) {
+    if (items.some(i => i.projectSource === source.id && i.version === source.version)) return;
+    if (items.length >= MAX_FILES) throw new Error(`每条消息最多添加 ${MAX_FILES} 个附件`);
+    const item = {id: ++seq, kind: 'UPLOAD', projectSource: source.id, version: source.version,
+      name: `${source.name} · V${source.version}`, fileKind: guessKind(source.name), status: 'uploading'};
+    items.push(item);
+    render();
+    try {
+      const url = '/api/v1/projects/' + encode(projectId) + '/sources/' + encode(source.id) + '/attachments?version=' + encode(source.version);
+      const response = await fetch(url, {method: 'POST'});
+      const body = await response.json();
+      if (!response.ok || body.code !== '0000' || !body.data?.attachmentId) throw new Error(body.info || '项目资料引用失败');
+      apply(item, body.data);
+      // The user may have removed the chip or switched conversations during the copy.
+      if (!items.includes(item)) {
+        void fetch(FILES + '/' + encode(item.attachmentId), {method: 'DELETE'}).catch(() => {});
+        return;
+      }
+      item.size = body.data.size;
+      if (body.data.fileName) item.name = body.data.fileName + ' · V' + source.version;
+      if (item.status === 'parsing') void poll(item);
+    } catch (error) {
+      item.status = 'failed';
+      item.error = error.message || '资料引用失败，请移除后重试';
+    }
+    render();
+  }
+
   async function poll(item) {
     const started = Date.now();
     while (items.includes(item) && item.status === 'parsing' && Date.now() - started < 5 * 60 * 1000) {
@@ -351,6 +379,6 @@
     box.append(line);
   }
 
-  window.ChatAttachments = { ACCEPT, select, addArtifact, remove, blocking, payload, cards, count, clear, discard,
+  window.ChatAttachments = { ACCEPT, select, addArtifact, addProjectSource, remove, blocking, payload, cards, count, clear, discard,
     openMenu, openPicker, initFromUrl, bindDrop, renderCards, notice, render };
 })();

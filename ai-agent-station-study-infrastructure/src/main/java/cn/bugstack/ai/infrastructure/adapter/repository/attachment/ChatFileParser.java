@@ -89,21 +89,38 @@ public class ChatFileParser {
     /** Parses {@code source} into {@code target} (an empty directory). */
     public ParsedFileWriter.Result parse(Path source, ChatFileType type, Path target) throws ParseFailure, IOException {
         try (ParsedFileWriter out = new ParsedFileWriter(type.unit(), target, maxUnits, maxChars, inlineChars)) {
-            try {
-                switch (type.route()) {
-                    case PLAIN -> plain(source, out);
-                    case DELIMITED -> delimited(source, "tsv".equals(type.extension()) ? '\t' : 0, out);
-                    case XLSX -> xlsx(source, out);
-                    case TIKA_TABLE -> tika(source, TikaUnitHandler.Mode.TABLE, out);
-                    case TIKA_PAGES -> tika(source, TikaUnitHandler.Mode.PAGES, out);
-                    case TIKA_SLIDES -> tika(source, TikaUnitHandler.Mode.SLIDES, out);
-                    case TIKA_LINES -> tika(source, TikaUnitHandler.Mode.LINES, out);
-                }
-            } catch (ParsedFileWriter.LimitReached reached) {
-                // Keep everything parsed so far; the result is marked truncated.
-            }
-            return out.finish();
+            return parse(source, type, out);
         }
+    }
+
+    /** Complete canonical text for a bounded, immutable project source. */
+    public SourceText extractSourceText(Path source, ChatFileType type, int limit) throws ParseFailure, IOException {
+        try (ParsedFileWriter out = new ParsedFileWriter(type.unit(), null,
+                Math.min(maxUnits, limit), Math.min(maxChars, limit), limit)) {
+            var result = parse(source, type, out);
+            boolean exceeded = result.truncated() || (result.chars() > 0 && result.inline() == null);
+            return new SourceText(result.inline() == null ? "" : result.inline(), exceeded);
+        }
+    }
+
+    public record SourceText(String text, boolean exceeded) { }
+
+    private ParsedFileWriter.Result parse(Path source, ChatFileType type, ParsedFileWriter out)
+            throws ParseFailure, IOException {
+        try {
+            switch (type.route()) {
+                case PLAIN -> plain(source, out);
+                case DELIMITED -> delimited(source, "tsv".equals(type.extension()) ? '\t' : 0, out);
+                case XLSX -> xlsx(source, out);
+                case TIKA_TABLE -> tika(source, TikaUnitHandler.Mode.TABLE, out);
+                case TIKA_PAGES -> tika(source, TikaUnitHandler.Mode.PAGES, out);
+                case TIKA_SLIDES -> tika(source, TikaUnitHandler.Mode.SLIDES, out);
+                case TIKA_LINES -> tika(source, TikaUnitHandler.Mode.LINES, out);
+            }
+        } catch (ParsedFileWriter.LimitReached reached) {
+            // Keep everything parsed so far; the result is marked truncated.
+        }
+        return out.finish();
     }
 
     /** Units of an artifact revision, kept in memory (artifacts are at most 200000 characters). */

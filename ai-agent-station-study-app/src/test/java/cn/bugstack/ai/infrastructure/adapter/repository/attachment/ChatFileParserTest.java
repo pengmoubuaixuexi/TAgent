@@ -83,6 +83,11 @@ public class ChatFileParserTest {
         assertEquals("汇总", p.units().sections().get(1).name());
         assertTrue(p.result().summary().contains("2 个工作表"));
         assertTrue(p.result().preview().contains("[销售] 列：月份 | 金额 | 备注"));
+
+        ChatFileParser.SourceText source = parser.extractSourceText(xlsx, ChatFileType.of("report.xlsx"), 1024);
+        assertFalse(source.exceeded());
+        assertTrue(source.text().contains("1月\t\t只有备注"));
+        assertTrue(source.text().contains("汇总"));
     }
 
     @Test
@@ -153,6 +158,13 @@ public class ChatFileParserTest {
         assertTrue(String.valueOf(p.units().read(2, 1).get(0)).contains("beta"));
         assertEquals("共 2 页", p.result().summary());
         assertEquals(1, p.units().search(1, 2, "ALPHA", 5).get(0).unit());
+
+        ChatFileType type = ChatFileType.of("two-pages.pdf");
+        ChatFileParser.SourceText source = parser.extractSourceText(pdf, type, 1024);
+        assertFalse(source.exceeded());
+        assertTrue(source.text().contains("Page one alpha"));
+        assertTrue(source.text().contains("Page two beta"));
+        assertTrue(parser.extractSourceText(pdf, type, 16).exceeded());
     }
 
     @Test
@@ -191,6 +203,10 @@ public class ChatFileParserTest {
         assertEquals("SLIDE", p.result().unit());
         assertEquals(2, p.result().units());
         assertTrue(String.valueOf(p.units().read(2, 1).get(0)).contains("结论"));
+
+        ChatFileParser.SourceText source = parser.extractSourceText(pptx, ChatFileType.of("deck.pptx"), 1024);
+        assertFalse(source.exceeded());
+        assertTrue(source.text().contains("结论：下一步"));
     }
 
     @Test

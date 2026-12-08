@@ -34,7 +34,7 @@ public class SiteSecurityConfig {
                         .permitAll()
                         .requestMatchers("/", "/index.html", "/auth.js", "/favicon.ico", "/error",
                                 "/workspace-nav.js", "/workspace-nav.css", "/workspace-inbox.js", "/workspace-inbox.css",
-                                "/run-artifacts.js", "/run-artifacts.css", "/chat-attachments.js", "/chat-attachments.css").permitAll()
+                                "/run-artifacts.js", "/run-artifacts.css", "/chat-attachments.js", "/chat-project.js", "/chat-attachments.css").permitAll()
                         .requestMatchers(HttpMethod.GET, "/vendor/tailwind-3.4.17.min.js").permitAll()
                         .requestMatchers(HttpMethod.HEAD, "/vendor/tailwind-3.4.17.min.js").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf").permitAll()

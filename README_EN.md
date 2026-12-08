@@ -650,7 +650,7 @@ Incremental scripts located in:
 docs/dev-ops/sql-migrations
 ```
 
-Initialize a new database from the baseline described in the deployment guide, then inspect and apply only missing incremental migrations through `V069`. Do not blindly replay every script on existing tables; MySQL DDL cannot roll back a whole migration transactionally.
+Initialize a new database from the baseline in the deployment guide, then apply the missing migrations through `V078`. To upgrade from a V075 database, back it up and apply **V076 → V077 → V078** in order before starting v2.3.0. These migrations add project spaces, source citations, and versioned originals. See the [v2.3.0 upgrade guide](docs/dev-ops/V2_UPGRADE.md#v230-升级).
 
 ### Build
 

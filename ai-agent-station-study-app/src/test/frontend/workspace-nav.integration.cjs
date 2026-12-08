@@ -5,8 +5,8 @@ const http = require('node:http');
 const {chromium} = require('playwright');
 
 const root = path.resolve(__dirname, '../../main/resources/static');
-const pages = ['index', 'user-agents', 'models', 'usage', 'knowledge', 'history', 'outcomes', 'observe', 'observe-mcp', 'memory', 'eval', 'account', 'admin-stats', 'agent-config'];
-const expected = ['chat', 'agents', 'models', 'knowledge', 'memory', 'history', 'outcomes', 'eval', 'usage', 'observe', 'mcp', 'inbox', 'account'];
+const pages = ['index', 'projects', 'user-agents', 'models', 'usage', 'knowledge', 'history', 'outcomes', 'observe', 'observe-mcp', 'memory', 'eval', 'account', 'admin-stats', 'agent-config'];
+const expected = ['chat', 'projects', 'agents', 'models', 'knowledge', 'memory', 'history', 'outcomes', 'eval', 'improvements', 'usage', 'observe', 'mcp', 'inbox', 'account'];
 let account = {username: '<img src=x onerror=window.bad=1>', role: 'USER'};
 const server = http.createServer((req, res) => {
   const route = new URL(req.url, 'http://localhost').pathname;

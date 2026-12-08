@@ -15,9 +15,17 @@ import io.modelcontextprotocol.client.transport.StdioClientTransport;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.reactive.function.client.ClientRequest;
+import org.springframework.web.reactive.function.client.ClientResponse;
+import org.springframework.web.reactive.function.client.ExchangeFunction;
+import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Mono;
 
 import java.io.File;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Duration;
@@ -206,7 +214,7 @@ public class AiClientToolMcpNode extends AbstractArmorySupport {
             case "streamable-http", "streamablehttp" -> {
                 AiClientToolMcpVO.TransportConfigStreamableHttp cfg = aiClientToolMcpVO.getTransportConfigStreamableHttp();
                 // 完整 URL 拆成 baseUrl(scheme://host) + endpoint(path[?query])：WebClient.baseUrl 只接 host，路径走 endpoint()
-                java.net.URI uri = java.net.URI.create(cfg.getUrl());
+                URI uri = URI.create(cfg.getUrl());
                 String baseUrl = uri.getScheme() + "://" + uri.getAuthority();
                 String endpoint = (uri.getRawPath() == null || uri.getRawPath().isBlank()) ? "/mcp" : uri.getRawPath();
                 if (uri.getRawQuery() != null && !uri.getRawQuery().isBlank()) {
@@ -214,8 +222,8 @@ public class AiClientToolMcpNode extends AbstractArmorySupport {
                 }
 
                 // header 认证走 WebClient.defaultHeader（streamable-http 不在 URL 带 key，避开 query 参数被 strip 的已知问题）
-                org.springframework.web.reactive.function.client.WebClient.Builder webClientBuilder =
-                        org.springframework.web.reactive.function.client.WebClient.builder().baseUrl(baseUrl);
+                WebClient.Builder webClientBuilder = WebClient.builder().baseUrl(baseUrl)
+                        .filter(AiClientToolMcpNode::filterStreamableRequest);
                 if (cfg.getHeaders() != null) {
                     cfg.getHeaders().forEach(webClientBuilder::defaultHeader);
                 }
@@ -235,6 +243,18 @@ public class AiClientToolMcpNode extends AbstractArmorySupport {
         }
 
         throw new RuntimeException("err! transportType " + transportType + " not exist!");
+    }
+
+    static Mono<ClientResponse> filterStreamableRequest(ClientRequest request, ExchangeFunction next) {
+        URI uri = request.url();
+        // Qianfan search can open a sessionless SSE listener, but rejects replies to its own pings.
+        // Its discovery and search requests use POST and still go through the SDK's transport.
+        if (request.method() == HttpMethod.GET && !request.headers().containsKey("Mcp-Session-Id")
+                && "https".equalsIgnoreCase(uri.getScheme()) && "qianfan.baidubce.com".equalsIgnoreCase(uri.getHost())
+                && ("/v2/tools/web-search/mcp".equals(uri.getPath()) || "/v2/tools/web-search/mcp/".equals(uri.getPath()))) {
+            return Mono.just(ClientResponse.create(HttpStatus.METHOD_NOT_ALLOWED).build());
+        }
+        return next.exchange(request);
     }
 
     /**

@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>项目空间 · TAgent</title>
+  <link rel="stylesheet" href="/projects.css">
+  <link rel="stylesheet" href="/workspace-nav.css">
+  <script src="/auth.js"></script>
+  <script defer src="/workspace-nav.js"></script>
+  <script defer src="/projects.js"></script>
+</head>
+<body>
+  <div data-workspace-nav hidden></div>
+  <main id="projects">
+    <header class="page-heading"><h1>项目空间</h1></header>
+    <p id="notice" class="notice" role="status" aria-live="polite"></p>
+    <button type="button" id="reload-conflict" hidden>读取最新版本</button>
+    <div class="project-layout">
+      <aside class="panel">
+        <h2>我的项目</h2>
+        <div id="project-list" class="list"></div>
+        <form id="create-project">
+          <label for="project-name">新项目名称</label>
+          <div class="input-row"><input id="project-name" type="text" maxlength="128" required><button type="submit">创建</button></div>
+        </form>
+      </aside>
+      <div id="empty-project" class="panel empty">创建项目后，即可在这里整理资料、对话和文档。</div>
+      <section id="project-detail" hidden>
+        <div class="panel project-head">
+          <div class="row"><h2 id="current-name"></h2><a id="new-chat" class="primary button">新建项目对话</a></div>
+          <nav class="view-picker" aria-label="项目内容">
+            <button type="button" data-view="sources">资料</button>
+            <button type="button" data-view="documents">文档与修订</button>
+            <button type="button" data-view="sessions">对话</button>
+          </nav>
+        </div>
+        <section class="panel" id="sources-view">
+          <div class="row"><h3>项目资料</h3><button type="button" id="add-source">上传新资料</button></div>
+          <p class="hint">支持文本、代码、PDF、Word、Excel 和 PPT。TXT、MD、CSV、TSV 每个版本最多 512 KiB，其他格式最多 8 MiB。</p>
+          <div id="source-list" class="list"></div>
+          <input type="file" id="source-upload" hidden>
+          <div id="impact-panel" class="subpanel" hidden>
+            <h4>资料换版后待复核的段落</h4>
+            <div id="impact-list" class="list"></div>
+          </div>
+          <section class="subpanel" id="source-reader" hidden>
+            <div class="row"><h4 id="reader-name"></h4><label for="reader-version">查看版本</label><select id="reader-version"></select></div>
+            <pre id="reader-text" class="text source-text" tabindex="0"></pre>
+            <a id="chat-with-version" class="button">带此版本进入新对话</a>
+          </section>
+        </section>
+        <section class="panel" id="documents-view" hidden>
+          <h3>项目文档</h3>
+          <div id="artifact-list" class="list"></div>
+          <article id="artifact-reader" class="subpanel" hidden>
+            <div class="row"><h4 id="artifact-name"></h4><span id="artifact-revision" class="version"></span></div>
+            <p class="hint">选择一段可以查看引用、预览修改，并将确认后的内容保存为新版本。</p>
+            <div id="paragraph-list" class="list"></div>
+            <section id="paragraph-editor" class="editor" hidden>
+              <h4 id="paragraph-title"></h4>
+              <div id="citation-list"></div>
+              <details id="bind-citation">
+                <summary>关联资料中的原文</summary>
+                <form id="binding-form">
+                  <label for="binding-source">引用资料</label><select id="binding-source" required></select>
+                  <label for="binding-version">引用时的资料版本</label><select id="binding-version" required></select>
+                  <details id="binding-text-box"><summary>查看此版本原文</summary><pre class="text source-text" id="binding-text" tabindex="0"></pre></details>
+                  <label for="binding-quote">准确引文</label><textarea id="binding-quote" maxlength="2000" rows="2" required></textarea>
+                  <button type="submit">核对并关联</button>
+                </form>
+              </details>
+              <form id="edit-form">
+                <label for="revision-citation">修订依据</label><select id="revision-citation"></select>
+                <div id="new-quote-field" hidden>
+                  <button type="button" id="look-up-quote">查看最新版原文</button><pre id="latest-source-text" class="text source-text" hidden tabindex="0"></pre>
+                  <label for="new-quote">从最新版资料复制对应引文</label><textarea id="new-quote" rows="2" maxlength="2000"></textarea>
+                </div>
+                <label for="revision-instruction">修改要求</label>
+                <textarea id="revision-instruction" rows="2" maxlength="2000" placeholder="例如，按新版实验结果更新本段对准确率的描述。" required></textarea>
+                <div class="actions">
+                  <button id="preview-revision" type="submit">预览段落修订</button>
+                  <span id="preview-status" class="hint"></span>
+                </div>
+              </form>
+              <form id="apply-form" class="subpanel" hidden>
+                <h4>修订预览</h4>
+                <div class="compare">
+                  <div><h5>修改前</h5><pre id="original-paragraph" class="text preview-text diff-old"></pre></div>
+                  <div><label for="replacement">修改后（可编辑）</label><textarea id="replacement" class="preview-text" rows="1" required></textarea></div>
+                </div>
+                <div class="actions"><button type="submit" class="primary">确认保存新版本</button><button id="discard" type="button">放弃预览</button></div>
+              </form>
+            </section>
+          </article>
+        </section>
+        <section class="panel" id="sessions-view" hidden>
+          <h3>项目对话</h3>
+          <div id="session-list" class="list"></div>
+          <form id="link-session" class="subpanel">
+            <label for="old-session">关联已有对话</label>
+            <div class="input-row"><select id="old-session" required></select><button type="submit">关联</button></div>
+          </form>
+        </section>
+        <details class="project-settings">
+          <summary>项目管理</summary>
+          <button id="delete-project" type="button">删除此项目</button>
+        </details>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,52 @@
+:root{color-scheme:dark;color:#dfebfa;background:#0e151f;font:15px/1.55 Inter,"Microsoft YaHei",sans-serif}
+body{margin:0}
+#projects,#projects *{box-sizing:border-box}
+#projects{max-width:1280px;margin:auto;padding:26px 24px 50px}
+#projects [hidden]{display:none!important}
+#projects h1,#projects h2,#projects h3,#projects h4,#projects h5{line-height:1.35;margin:0;overflow-wrap:anywhere}
+#projects h1{font-size:28px}#projects h2{font-size:21px}#projects h3{font-size:18px}#projects h4{font-size:16px}#projects h5{font-size:14px}
+.page-heading{margin-bottom:16px}
+.project-layout{display:grid;grid-template-columns:minmax(185px,240px) minmax(0,1fr);gap:16px;align-items:start}
+#projects .panel{min-width:0;border:1px solid #2b3d52;background:#151f2d;border-radius:12px;padding:20px}
+#projects .project-head{margin-bottom:14px}
+#projects .subpanel,#projects .editor,#projects aside form{border-top:1px solid #31435a;margin-top:20px;padding-top:18px}
+#projects .row,#projects .input-row,#projects .actions,#projects .view-picker{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#projects .row h2,#projects .row h3,#projects .row h4{margin-right:auto}
+#projects .view-picker{margin-top:18px;gap:6px}
+#projects input:not([type=file]),#projects textarea,#projects select,#projects button,#projects .button{font:inherit;color:inherit;background:#0e1722;border:1px solid #354960;border-radius:7px;padding:8px 11px;min-width:0;max-width:100%}
+#projects button,#projects .button{background:#1b2a3c;font-size:14px;cursor:pointer;text-decoration:none;display:inline-block}
+#projects button:hover,#projects .button:hover{border-color:#8bb9ff}
+#projects :focus-visible{outline:2px solid #9bc4ff;outline-offset:2px}
+#projects button:disabled{opacity:.6;cursor:wait}
+#projects .active,#projects [aria-current=true]{border-color:#6698d2;background:#17334c}
+#projects .primary{background:#94c1ff;color:#101e30;border-color:#94c1ff;font-weight:600}
+#projects label,#projects h5{display:block;margin:10px 0 5px;font-size:14px}
+#projects .input-row{flex-wrap:nowrap}
+#projects .input-row input,#projects .input-row select{flex:1;width:0}
+#projects textarea{resize:vertical;display:block;width:100%;margin-bottom:10px;line-height:1.55}
+#projects .list{display:grid;min-width:0;gap:7px;margin-top:12px}
+#projects .list>button,#projects .list>a{display:block;text-align:left;width:100%;overflow-wrap:anywhere}
+#projects .item{border:1px solid #2b3e54;border-radius:8px;padding:12px;min-width:0}
+#projects .name{font-weight:600;overflow-wrap:anywhere}
+#projects .hint,#projects .empty,#projects .version{color:#a8bbd1;font-size:14px}
+#projects .version{white-space:nowrap}
+#projects .hint{margin:8px 0}
+#projects .notice:empty{display:none}
+#projects .notice{margin:0 0 12px;color:#a6ceff}
+#projects .notice.error{color:#ffa9aa}
+#projects #preview-status.error{color:#ffa9aa}
+#projects #apply-form{scroll-margin-top:calc(var(--workspace-nav-height, 46px) + 12px)}
+#projects .text{margin:5px 0 10px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;padding:10px;border:1px solid #34475e;border-radius:6px;background:#101925}
+#projects .source-text{max-height:22rem;overflow:auto}
+#projects .paragraph-text{display:block;white-space:pre-wrap;font-size:14px;margin-top:5px}
+#projects .compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#projects .compare>div{min-width:0}
+#projects .diff-old{border-left:3px solid #c89086}
+#projects #apply-form .compare :is(h5,label){font-weight:600;line-height:1.4}
+#projects #apply-form .preview-text{margin:0 0 10px;padding:10px;min-height:calc(1.55em + 22px);line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+#projects #replacement{field-sizing:content;resize:none;overflow:hidden;border-left:3px solid #77bfad}
+#projects .needs-review{color:#f2ca83}
+#projects details{margin:15px 0}#projects summary{cursor:pointer;color:#a8c9ff}
+#projects .project-settings{margin-left:4px}#projects .project-settings summary{font-size:13px;color:#9caec4}#projects #delete-project{margin-top:10px;color:#ffafaf}
+#projects .editor form{margin:12px 0}
+@media(max-width:760px){#projects{padding:17px 12px 38px}.project-layout{grid-template-columns:minmax(0,1fr)}#projects .panel{padding:14px}#projects .compare{grid-template-columns:1fr}}

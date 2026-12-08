@@ -8,10 +8,12 @@ import cn.bugstack.ai.api.dto.AdminUserResponseDTO;
 import cn.bugstack.ai.api.response.Response;
 import cn.bugstack.ai.infrastructure.dao.IAdminUserDao;
 import cn.bugstack.ai.infrastructure.dao.po.AdminUser;
+import cn.bugstack.ai.trigger.project.ProjectSpaceService;
 import cn.bugstack.ai.types.enums.ResponseCode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.util.StringUtils;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.*;
 
 import javax.annotation.Resource;
@@ -34,6 +36,11 @@ public class AdminUserAdminController implements IAdminUserAdminService {
 
     @Resource
     private IAdminUserDao adminUserDao;
+
+    @Resource
+    private ProjectSpaceService projectSpaces;
+    @Resource
+    private TransactionTemplate transactions;
 
     @Resource
     private cn.bugstack.ai.trigger.security.AccountService accountService;
@@ -153,8 +160,7 @@ public class AdminUserAdminController implements IAdminUserAdminService {
             log.info("根据ID删除管理员用户请求：{}", id);
             
             AdminUser account = adminUserDao.queryById(id);
-            int result = adminUserDao.deleteById(id);
-            if (result > 0 && account != null) deleteUserFiles(account.getUserId());
+            int result = deleteAccount(account, () -> adminUserDao.deleteById(id));
             
             return Response.<Boolean>builder()
                     .code(ResponseCode.SUCCESS.getCode())
@@ -177,8 +183,8 @@ public class AdminUserAdminController implements IAdminUserAdminService {
         try {
             log.info("根据用户ID删除管理员用户请求：{}", userId);
             
-            int result = adminUserDao.deleteByUserId(userId);
-            if (result > 0) deleteUserFiles(userId);
+            AdminUser account = adminUserDao.queryByUserId(userId);
+            int result = deleteAccount(account, () -> adminUserDao.deleteByUserId(userId));
             
             return Response.<Boolean>builder()
                     .code(ResponseCode.SUCCESS.getCode())
@@ -193,6 +199,17 @@ public class AdminUserAdminController implements IAdminUserAdminService {
                     .data(false)
                     .build();
         }
+    }
+
+    private int deleteAccount(AdminUser account, java.util.function.IntSupplier delete) {
+        if (account == null) return 0;
+        int changed = transactions.execute(status -> {
+            int rows = delete.getAsInt();
+            if (rows > 0) projectSpaces.deleteUserProjects(account.getUserId());
+            return rows;
+        });
+        if (changed > 0) deleteUserFiles(account.getUserId());
+        return changed;
     }
 
     private void deleteUserFiles(String userId) {

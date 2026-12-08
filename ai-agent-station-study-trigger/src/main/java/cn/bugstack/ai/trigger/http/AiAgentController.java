@@ -74,6 +74,11 @@ public class AiAgentController implements IAiAgentService {
     @Resource
     private cn.bugstack.ai.infrastructure.adapter.repository.attachment.ChatFileService chatFileService;
 
+    @Resource
+    private cn.bugstack.ai.trigger.project.ProjectSpaceService projectSpaces;
+    @Resource
+    private org.springframework.transaction.support.TransactionTemplate transactions;
+
     /** Run traces hold a conversation's complete messages and go with it. */
     @Resource
     private cn.bugstack.ai.infrastructure.adapter.repository.trace.RunTraceStore runTraceStore;
@@ -1045,7 +1050,11 @@ public class AiAgentController implements IAiAgentService {
             }
             cn.bugstack.ai.infrastructure.dao.IAiChatMemoryDao dao =
                     applicationContext.getBean(cn.bugstack.ai.infrastructure.dao.IAiChatMemoryDao.class);
-            int deleted = dao.deleteByConversationIdAndUserId(conversationId, userId);
+            int deleted = transactions.execute(status -> {
+                int count = dao.deleteByConversationIdAndUserId(conversationId, userId);
+                if (count > 0) projectSpaces.detachSession(userId, conversationId.substring(conversationId.lastIndexOf(':') + 1));
+                return count;
+            });
             if (deleted <= 0) {
                 // 0 行 = 会话不存在或不属于该用户，不暴露具体原因
                 return Response.<Boolean>builder()

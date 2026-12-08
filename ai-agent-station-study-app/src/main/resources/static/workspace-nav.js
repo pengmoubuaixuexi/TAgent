@@ -3,7 +3,7 @@
   'use strict';
   const groups = [
     {label: '工作台', links: [
-      ['agents', '我的 Agent', '/user-agents.html'], ['models', '模型连接', '/models.html'],
+      ['projects', '项目空间', '/projects.html'], ['agents', '我的 Agent', '/user-agents.html'], ['models', '模型连接', '/models.html'],
       ['knowledge', '我的知识库', '/knowledge.html'], ['memory', '长期记忆', '/memory.html']
     ]},
     {label: '运行与产物', links: [

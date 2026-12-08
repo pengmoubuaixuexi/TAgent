@@ -8,6 +8,7 @@
 <script src="/run-artifacts.js"></script>
 <link rel="stylesheet" href="/chat-attachments.css">
 <script src="/chat-attachments.js"></script>
+<script src="/chat-project.js"></script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AI Agent Station</title>
@@ -462,8 +463,12 @@
       <div id="runRedoHint" class="hidden mb-2 text-xs text-cyan-200 bg-cyan-950/40 border border-cyan-800/70 rounded-md px-3 py-2"></div>
       <div id="imagePreviewStrip" class="hidden mb-2 flex gap-2 flex-wrap"></div>
       <div id="fileAttachmentStrip" class="hidden mb-2 flex gap-2 flex-wrap"></div>
+      <div id="chatProject" hidden class="mb-2 text-xs text-gray-400">
+        项目 · <a id="chatProjectLink" class="text-blue-400 hover:underline"></a>
+        <select id="projectSourcePicker" aria-label="引用项目资料" class="ml-2 bg-gray-800 rounded p-1" onchange="ChatProject.selectSource(this)"></select>
+      </div>
       <div id="composerRow" class="flex gap-3">
-      <button onclick="newSession()" title="新会话"
+      <button onclick="ChatProject.newChat()" title="新会话"
         class="bg-gray-800 hover:bg-gray-700 text-gray-400 px-3 py-3 rounded-lg transition text-sm shrink-0">
         + 新会话
       </button>
@@ -622,6 +627,7 @@ async function doLogout() {
   if (!response.ok) { alert('退出失败，请刷新后重试'); return; }
   detachObservedRunUi();
   stopNotificationPolling();
+  window.ChatProject?.switchSession();
   try { localStorage.removeItem(pendingFlowPlanStorageKey()); } catch (e) {}
   try { localStorage.removeItem(activeConversationStorageKey()); } catch (e) {}
   localStorage.removeItem('agent_login');
@@ -654,6 +660,7 @@ async function showChatView() {
   // An explicit workspace entry starts a fresh conversation with the selected Agent.
   // Consume the link so reloading subsequently restores that conversation normally.
   const entryUrl = new URL(location.href);
+  if (await window.ChatProject?.enter(entryUrl)) return;
   if (entryUrl.searchParams.get('inbox') === '1') {
     entryUrl.searchParams.delete('inbox');
     history.replaceState(null, '', entryUrl.pathname + entryUrl.search + entryUrl.hash);
@@ -1154,6 +1161,7 @@ function onAgentChange() {
 
 function newSession(options = {}) {
   detachObservedRunUi();
+  window.ChatProject?.switchSession(options.project);
   if (!options.preservePendingPlan) {
     clearPendingFlowPlan();
   }
@@ -1167,7 +1175,7 @@ function newSession(options = {}) {
   renderPendingImages();
   // Unsent uploads do not follow the user into another conversation (sending the first message keeps them).
   if (!options.preserveAttachments) window.ChatAttachments?.discard();
-  state.sessionId = 'session_' + Date.now() + '_' + Math.random().toString(36).substring(2, 10);
+  state.sessionId = options.sessionId || ('session_' + Date.now() + '_' + Math.random().toString(36).substring(2, 10));
   document.getElementById('sessionInfo').textContent = 'Session: ' + state.sessionId.substring(0, 28) + '...';
   saveActiveConversation(state.sessionId);
   renderNotifications();
@@ -3104,7 +3112,7 @@ async function jumpToBackgroundTaskSession(sessionId) {
 }
 
 async function sendMessage() {
-  if (state.sending) return;
+  if (state.sending || window.ChatProject?.busy()) return;
   const input = document.getElementById('msgInput');
   const rawMessage = input.value.trim();
   const messageImages = mergeMessageImages(state.pendingImages, extractImageUrls(rawMessage));
@@ -6690,6 +6698,9 @@ async function loadConversation(conversationId, options = {}) {
   const parts = conversationId.split(':');
   const targetSessionId = parts[parts.length - 1];
   detachObservedRunUi();
+  if (state.sessionId !== targetSessionId) window.ChatAttachments?.discard();
+  window.ChatProject?.switchSession(options.project);
+  if (!options.project) void window.ChatProject?.restore(targetSessionId);
   state.sessionId = targetSessionId;
   document.getElementById('sessionInfo').textContent = 'Session: ' + state.sessionId.substring(0, 28) + '...';
   renderNotifications();
