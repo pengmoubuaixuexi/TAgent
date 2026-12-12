@@ -20,6 +20,8 @@
     try {const row=await api(`/api/v1/history/${encodeURIComponent(id)}`);if(sequence!==request)return;
       const box=$('detail');box.replaceChildren(element('h2',labels[row.status]||row.status));const dl=element('dl');
       for(const [key,value] of [['模式',row.strategy||'路由中'],['配置版本',row.agentVersion?'v'+row.agentVersion:'未绑定'],['开始时间',time(row.createdAt)],['更新时间',time(row.updatedAt)]])dl.append(element('dt',key),element('dd',value));box.append(dl);
+      const receipt=[...(row.events||[])].reverse().find(e=>e.eventType==='run_budget' && e.payload?.delivery);
+      if(receipt)box.append(element('p',TAgentDiagnostics.delivery(receipt.payload.delivery),'muted'));
       const link=element('a','保存产物 / 提交反馈');link.href='/outcomes.html?runId='+encodeURIComponent(id);box.append(link);
       const usage=element('a','查看本次用量');usage.href='/usage.html?runId='+encodeURIComponent(id);box.append(document.createTextNode(' · '),usage);
       const improve=element('div');improve.className='improve';box.append(improve);improvements(id,improve,row);
@@ -60,6 +62,8 @@
       const names={};for(const n of nodes)if(n.kind==='EVENT'&&n.summary?.stepId&&n.summary?.displayName)names[n.summary.stepId]=n.summary.displayName;
       const models=nodes.filter(n=>n.kind==='MODEL'),failed=models.filter(n=>n.status!=='OK').length;
       box.append(element('p',`共 ${nodes.length} 条：模型请求 ${models.length} 次${failed?`（未成功 ${failed} 次）`:''}，工具调用 ${nodes.filter(n=>n.kind==='TOOL').length} 次，事件 ${nodes.filter(n=>n.kind==='EVENT').length} 条。`,'muted'));
+      const overview=TAgentDiagnostics.overview(nodes);
+      if(overview)box.append(element('p',overview));
       let step=null;
       for(const n of nodes){
         const label=names[n.step]||(n.step==='CHAT_HELPER'?'辅助模型请求（检索判断、记忆抽取等）':n.step)||'运行';
@@ -67,8 +71,8 @@
         const d=element('details');d.className='trace-node'+(n.status&&!['OK','success'].includes(n.status)&&n.kind!=='EVENT'?' failed':'');
         const s=n.summary||{},parts=[`#${n.seq}`,kinds[n.kind]||n.kind,n.name||''];
         if(n.kind==='MODEL'){parts.push(n.status==='OK'?'成功':n.status==='CANCELLED'?'已中止':'失败',seconds(n.durationMs));if(n.inputTokens!=null)parts.push(`输入 ${n.inputTokens} / 输出 ${n.outputTokens??0} Token`);
-          if(s.toolCalls)parts.push('调用 '+s.toolCalls.join('、'));else if(s.reply)parts.push(s.reply);if(s.error)parts.push(s.error);}
-        else if(n.kind==='TOOL'){parts.push(n.status||'',seconds(n.durationMs),'参数 '+(s.arguments||''));if(s.error)parts.push(s.error);}
+          if(s.toolCalls)parts.push('请求调用 '+s.toolCalls.join('、'));else if(s.reply)parts.push(s.reply);if(s.error)parts.push(s.error);}
+        else if(n.kind==='TOOL'){if(s.repeat)parts.push(s.repeat==='SAME_RESULT'?'重复调用，结果相同':'重复调用，结果变化');parts.push(n.status||'',seconds(n.durationMs),'参数 '+(s.arguments||''));if(s.error)parts.push(s.error);}
         else parts.push(eventText(n.name,s));
         d.append(element('summary',parts.filter(Boolean).join(' · ')));
         d.ontoggle=async()=>{if(!d.open||d.dataset.loaded)return;d.dataset.loaded='1';const body=element('div');body.append(element('p','读取…','muted'));d.append(body);
@@ -88,6 +92,8 @@
     if(n.kind==='MODEL'){
       const r=p.request||{},reply=p.reply||{},dl=element('dl');
       for(const [k,v] of [['模型',reply.model||r.model],['连接',n.apiId],['用途',p.purpose],['HTTP 状态',p.httpStatus||'未收到响应'],['结束原因',reply.finishReason],['耗时',seconds(n.durationMs)]])if(v!=null&&v!=='')dl.append(element('dt',k),element('dd',String(v)));
+      for(const [k,v] of [...TAgentDiagnostics.timings(p.timings,reply),...TAgentDiagnostics.decision(r,reply,p.toolDecision)])
+        dl.append(element('dt',k),element('dd',v));
       body.append(dl);
       if(r.incomplete)body.append(element('p',r.incomplete,'error'));
       const messages=r.messages||[],recent=messages.slice(-4),earlier=messages.slice(0,-4);
@@ -96,7 +102,6 @@
         for(const c of m.tool_calls||[])target.append(pre(`调用工具 ${c.function?.name||''}：${c.function?.arguments||''}`));if(m.reasoning_content)target.append(pre('（回传的思考内容）\n'+m.reasoning_content));};
       if(earlier.length){const more=element('details');more.append(element('summary',`更早的 ${earlier.length} 条消息`));earlier.forEach(m=>render(m,more));body.append(more);}
       recent.forEach(m=>render(m,body));
-      if((r.toolNames||[]).length)body.append(element('h4','可用工具'),element('p',r.toolNames.join('、')));
       if(reply.reasoning){const t=element('details');t.append(element('summary','思考内容'),pre(reply.reasoning));body.append(t);}
       if(reply.content)body.append(element('h4','输出'),pre(reply.content));
       if((reply.toolCalls||[]).length){body.append(element('h4','请求调用的工具'));for(const c of reply.toolCalls)body.append(pre(`${c.function?.name||''}：${c.function?.arguments||''}`));}

@@ -16,6 +16,8 @@ public class ToolCapabilitiesTest {
     @Test
     public void profilesHaveFrozenCapabilitySets() {
         assertTrue(ToolCapabilityProfile.NONE.capabilities().isEmpty());
+        assertEquals(java.util.Set.of(ToolCapability.READ_ATTACHMENT), ToolCapabilityPolicies.autoSummary(true).capabilities());
+        assertSame(ToolCapabilityPolicies.AUTO_STEP4_SUMMARY, ToolCapabilityPolicies.autoSummary(false));
         assertEquals(java.util.Set.of(ToolCapability.REQUEST_TOOL), ToolCapabilityProfile.DISCOVERY_ONLY.capabilities());
         assertEquals(java.util.Set.of(ToolCapability.ASK_USER), ToolCapabilityProfile.CLARIFICATION_ONLY.capabilities());
         assertEquals(java.util.Set.of(ToolCapability.ASK_USER, ToolCapability.REQUEST_TOOL),

@@ -11,6 +11,11 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter
  */
 public interface IExecuteStrategy {
 
+    enum Control { CANCEL, FINALIZE, STEER }
+
+    /** Compare the run on the captured context itself. Never look up a second session target after checking. */
+    default boolean control(String sessionId, String runId, Control action, String idea) { return false; }
+
     void execute(ExecuteCommandEntity requestParameter, ResponseBodyEmitter emitter) throws Exception;
 
     /** 取消当前正在执行的任务（由超时或客户端断开触发） */

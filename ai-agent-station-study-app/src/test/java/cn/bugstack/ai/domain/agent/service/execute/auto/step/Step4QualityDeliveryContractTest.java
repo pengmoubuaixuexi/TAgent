@@ -4,6 +4,9 @@ import cn.bugstack.ai.domain.agent.model.entity.ExecuteCommandEntity;
 import cn.bugstack.ai.domain.agent.model.valobj.enums.QualityVerificationStatus;
 import cn.bugstack.ai.domain.agent.service.execute.auto.step.factory.DefaultAutoAgentExecuteStrategyFactory;
 import cn.bugstack.ai.domain.agent.service.execute.common.AutoAgentMetrics;
+import cn.bugstack.ai.domain.agent.service.execute.common.RunBudgetRegistry;
+import cn.bugstack.ai.domain.agent.service.execute.common.ToolCapabilityProfile;
+import java.time.Duration;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.Test;
 
@@ -12,6 +15,38 @@ import static org.junit.Assert.assertTrue;
 
 /** P0-B2b-Step3：Step4 质量降级指令与 terminal 单点指标。 */
 public class Step4QualityDeliveryContractTest {
+
+    @Test public void onlyTheReviewedOwnersCompletedRunClosesSummaryWrites() {
+        var ctx = new DefaultAutoAgentExecuteStrategyFactory.DynamicContext();
+        String run = "delivery-" + System.nanoTime();
+        ctx.setValue("runId",run);
+        ctx.setValue("userId","owner");
+        RunBudgetRegistry.start(run,"owner",new RunBudgetRegistry.Limits(Duration.ofMinutes(3),10,10,10000));
+        try {
+            var d = RunBudgetRegistry.find(run).delivery();
+            assertEquals(ToolCapabilityProfile.ARTIFACT_ONLY, Step4LogExecutionSummaryNode.summaryDelivery(ctx,false,false).profile());
+            d.observe("create_artifact","{\"ok\":true,\"format\":\"TABLE\",\"title\":\"data\",\"artifactId\":\"doc-aa\",\"revision\":2}");
+            d.reviewed("VERIFIED_PASS");
+            assertEquals(ToolCapabilityProfile.ARTIFACT_ONLY, Step4LogExecutionSummaryNode.summaryDelivery(ctx,false,false).profile());
+            ctx.setCompleted(true);
+            var summary = Step4LogExecutionSummaryNode.summaryDelivery(ctx,false,false);
+            assertEquals(ToolCapabilityProfile.READ_ONLY,summary.profile());
+            assertTrue(summary.directive().contains("doc-aa"));
+            assertTrue(summary.directive().contains("\"revision\":2"));
+            assertTrue(!summary.directive().contains("create_artifact"));
+            assertEquals(ToolCapabilityProfile.NONE,Step4LogExecutionSummaryNode.summaryDelivery(ctx,true,false).profile());
+            assertEquals(ToolCapabilityProfile.BUSINESS_ONLY,Step4LogExecutionSummaryNode.summaryDelivery(ctx,true,true).profile());
+            ctx.setValue("userId","other");
+            var foreign = Step4LogExecutionSummaryNode.summaryDelivery(ctx,false,false);
+            assertTrue(!foreign.directive().contains("doc-aa"));
+            assertEquals(ToolCapabilityProfile.ARTIFACT_ONLY,foreign.profile());
+            ctx.setValue("userId","owner");
+            ctx.setValue(AbstractExecuteSupport.BUDGET_STOP_KEY,"interrupted");
+            assertEquals(ToolCapabilityProfile.ARTIFACT_ONLY,Step4LogExecutionSummaryNode.summaryDelivery(ctx,false,false).profile());
+        } finally {
+            RunBudgetRegistry.finish(run);
+        }
+    }
 
     @Test
     public void directivesCoverOnlyAbnormalDeliveryStates() {

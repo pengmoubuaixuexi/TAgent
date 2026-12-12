@@ -96,23 +96,13 @@ public class AutoAgentExecuteStrategy implements IExecuteStrategy {
             }
         } finally {
             longTermMemoryTurnSnapshot.clearSession(sessionId);
-            if (sessionId != null) activeContexts.remove(sessionId);
+            if (sessionId != null) activeContexts.remove(sessionId, dynamicContext);
             if (sessionId != null && mcpToolCatalogService != null) mcpToolCatalogService.clearNeeds(sessionId);
             if (runId != null && mcpToolCatalogService != null) mcpToolCatalogService.cleanupRun(runId);
             // 2026-06-23：清掉本次 runId 的 reasoning_content 注入缓存（按 runId 隔离后只增不减，须在此清理防泄漏）
             cn.bugstack.ai.domain.agent.service.execute.common.ReasoningContentFilter.clearRun(runId);
             // P0（Codex #2）：清掉本次 runId 的工具调用实证台账（按 runId 隔离，须在此清理防泄漏）
             if (runId != null && toolCallLedger != null) toolCallLedger.clear(runId);
-        }
-    }
-
-    @Override
-    public void cancelExecute(String sessionId) {
-        DefaultAutoAgentExecuteStrategyFactory.DynamicContext ctx = activeContexts.get(sessionId);
-        if (ctx != null) {
-            ctx.cancel();
-            ctx.fireCancelTrigger();  // 立即截断在飞流式调用，不等当前 LLM 调用跑完才在下个 checkpoint 生效
-            log.info("[AutoAgent] cancelExecute called for sessionId={}", sessionId);
         }
     }
 
@@ -126,26 +116,34 @@ public class AutoAgentExecuteStrategy implements IExecuteStrategy {
         return redoContext.trim() + "\n\n【用户本次修订指令】\n" + message;
     }
 
-    /** 立即回答：置 finalize 标记 + 截断当前在飞流式 call；各 step 入口/汇总节点据标记跳 finalize。 */
+    @Override
+    public void cancelExecute(String sessionId) {
+        control(sessionId, null, Control.CANCEL, null);
+    }
+
     @Override
     public void finalizeExecute(String sessionId) {
-        DefaultAutoAgentExecuteStrategyFactory.DynamicContext ctx = activeContexts.get(sessionId);
-        if (ctx != null) {
-            ctx.requestFinalize();
-            ctx.fireCancelTrigger();
-            log.info("[AutoAgent] finalizeExecute (answer-now) for sessionId={}", sessionId);
-        }
+        control(sessionId, null, Control.FINALIZE, null);
     }
 
-    /** 引导回复：写入新想法 + 截断当前步，重跑时折进 idea。 */
     @Override
     public void steerExecute(String sessionId, String idea) {
-        DefaultAutoAgentExecuteStrategyFactory.DynamicContext ctx = activeContexts.get(sessionId);
-        if (ctx != null && idea != null && !idea.isBlank()) {
-            ctx.setSteerIdea(idea);
-            ctx.fireCancelTrigger();
-            log.info("[AutoAgent] steerExecute for sessionId={} ideaLen={}", sessionId, idea.length());
-        }
+        control(sessionId, null, Control.STEER, idea);
     }
 
+    @Override
+    public boolean control(String sessionId, String runId, Control action, String idea) {
+        var ctx = activeContexts.get(sessionId);
+        if (ctx == null || (runId != null && !runId.equals(ctx.getValue("runId")))) return false;
+        switch (action) {
+            case CANCEL -> ctx.cancel();
+            case FINALIZE -> ctx.requestFinalize();
+            case STEER -> {
+                if (idea == null || idea.isBlank()) return false;
+                ctx.setSteerIdea(idea);
+            }
+        }
+        ctx.fireCancelTrigger();
+        return true;
+    }
 }

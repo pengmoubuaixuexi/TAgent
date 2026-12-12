@@ -50,23 +50,27 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Service("fixedAgentExecuteStrategy")
 public class FixedAgentExecuteStrategy implements IExecuteStrategy {
 
-    /** per-session 取消标志，用于支持 cancelExecute() */
-    private final ConcurrentHashMap<String, AtomicBoolean> cancelFlags = new ConcurrentHashMap<>();
-
-    /** 立即回答：per-session finalize 标记 + 断流触发器（fixed 无 DynamicContext，用 map 承载）。 */
-    private final ConcurrentHashMap<String, AtomicBoolean> finalizeFlags = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, reactor.core.publisher.Sinks.One<Object>> cancelTriggers = new ConcurrentHashMap<>();
     /** 每次 Fixed 运行独立的引导收件箱；其他策略的广播不创建条目。 */
     private final ConcurrentHashMap<String, FixedSteerState> activeSteers = new ConcurrentHashMap<>();
 
     private static final class FixedSteerState {
+        private final String runId;
+        private final AtomicBoolean cancelled = new AtomicBoolean();
+        private final AtomicBoolean finalizeRequested = new AtomicBoolean();
+
+        FixedSteerState(String runId) { this.runId = runId; }
+
         private boolean closed;
         private String idea;
         private reactor.core.publisher.Sinks.One<Object> trigger;
 
-        synchronized SteerSignal offer(String value) {
+        synchronized SteerSignal offer(Control action, String value) {
             if (closed) return null;
-            idea = value;
+            switch (action) {
+                case CANCEL -> cancelled.set(true);
+                case FINALIZE -> finalizeRequested.set(true);
+                case STEER -> idea = value;
+            }
             return new SteerSignal(trigger);
         }
 
@@ -81,7 +85,7 @@ public class FixedAgentExecuteStrategy implements IExecuteStrategy {
         synchronized boolean installTrigger(reactor.core.publisher.Sinks.One<Object> value) {
             if (closed) return false;
             trigger = value;
-            return idea != null;
+            return idea != null || cancelled.get() || finalizeRequested.get();
         }
 
         synchronized void close() {
@@ -167,6 +171,9 @@ public class FixedAgentExecuteStrategy implements IExecuteStrategy {
     @Value("${agent.streaming.tool-timeout-seconds:300}")
     private int streamingToolTimeoutSeconds = 300;
 
+    @Value("${agent.streaming.tool-argument-timeout-seconds:300}")
+    private int streamingToolArgumentTimeoutSeconds = 300;
+
     @Value("${agent.streaming.retry-max-attempts:3}")
     private int streamingRetryMaxAttempts;
 
@@ -200,12 +207,9 @@ public class FixedAgentExecuteStrategy implements IExecuteStrategy {
         MDC.put("runId", runId);
         MDC.put("agent.run_id", runId);
 
-        // 注册取消标志以支持 cancelExecute()
-        AtomicBoolean cancelled = new AtomicBoolean(false);
-        if (sessionId != null) cancelFlags.put(sessionId, cancelled);
-        // 立即回答标记注册
-        AtomicBoolean finalizeFlag = new AtomicBoolean(false);
-        if (sessionId != null) finalizeFlags.put(sessionId, finalizeFlag);
+        FixedSteerState steerState = new FixedSteerState(runId);
+        AtomicBoolean cancelled = steerState.cancelled;
+        AtomicBoolean finalizeFlag = steerState.finalizeRequested;
         // 引用计数器跨轮泄漏修复（2026-05-31）：每轮提问开始时清掉本 session 的 RAG 引用计数器，
         // 让每个回答的引用从 [1] 起（轮内多次检索仍连续累加）。在执行线程入口、用本轮 sessionId 同步清，
         // 不依赖派发器那处 @Autowired(required=false) 可能为 null 的 clear。
@@ -214,7 +218,6 @@ public class FixedAgentExecuteStrategy implements IExecuteStrategy {
         }
         // 设置 agentId 到 ThreadLocal，供 MyBatisChatMemoryRepository.saveAll() 写入 ai_chat_memory.agent_id
         cn.bugstack.ai.domain.agent.service.memory.ChatMemoryContext.setAgentId(requestParameter.getAiAgentId());
-        FixedSteerState steerState = new FixedSteerState();
         if (sessionId != null) activeSteers.put(sessionId, steerState);
         try {
         // 2026-05-07：fixed 策略只有一个 step（fixed），整体按 fixed_strategy 折叠
@@ -307,7 +310,6 @@ public class FixedAgentExecuteStrategy implements IExecuteStrategy {
                          AutoCloseable __activityScope = cn.bugstack.ai.domain.agent.service.execute.common.StreamingActivityTracker.scope(__activity)) {
                         // 立即回答 mid-stream 截断触发器：answer_now emit 它 → takeUntilOther 优雅完成 → 拿到半截
                         reactor.core.publisher.Sinks.One<Object> __trigger = reactor.core.publisher.Sinks.one();
-                        if (sessionId != null) cancelTriggers.put(sessionId, __trigger);
                         // 引导可能发生在运行注册和流订阅之间；挂上触发器后补发，避免整条流跑完才处理。
                         if (steerState.installTrigger(__trigger)) __trigger.tryEmitValue(Boolean.TRUE);
                         Flux<ChatClientResponse> flux = spec.toolContext(java.util.Map.of(
@@ -316,7 +318,8 @@ public class FixedAgentExecuteStrategy implements IExecuteStrategy {
                                 .doOnNext(__activity::markDecodedResponse);
                         cn.bugstack.ai.domain.agent.service.execute.common.StreamingActivityTracker
                         .timeoutOnInactivity(flux, __activity, Duration.ofSeconds(streamingIdleTimeoutSeconds),
-                                Duration.ofSeconds(streamingFirstResponseTimeoutSeconds), Duration.ofSeconds(streamingToolTimeoutSeconds))
+                                Duration.ofSeconds(streamingFirstResponseTimeoutSeconds), Duration.ofSeconds(streamingToolTimeoutSeconds),
+                                Duration.ofSeconds(streamingToolArgumentTimeoutSeconds))
                         .map(cr -> {
                             if (cr.chatResponse() != null) last[0] = cr.chatResponse();
                             // 2026-05-07 修：getText() 在 tool_use / metadata-only 末帧会返回 null，
@@ -335,7 +338,7 @@ public class FixedAgentExecuteStrategy implements IExecuteStrategy {
                           .takeUntilOther(__trigger.asMono())
                           .blockLast();
                         // mid-stream 截断时补发 [DONE] 收尾 token 流
-                        AtomicBoolean __fin0 = sessionId != null ? finalizeFlags.get(sessionId) : null;
+                        AtomicBoolean __fin0 = finalizeFlag;
                         if (__fin0 != null && __fin0.get()) {
                             sendTokenEvent(emitter, "[DONE]", stepId, sessionId);
                         }
@@ -388,7 +391,7 @@ public class FixedAgentExecuteStrategy implements IExecuteStrategy {
             log.info("智能体对话进行，客户端ID {} conversationId={}", requestParameter.getAiAgentId(), buildConversationId(requestParameter));
 
             // 立即回答：当前 client 关思考补一发收尾，停止后续 client
-            AtomicBoolean __fin = sessionId != null ? finalizeFlags.get(sessionId) : null;
+            AtomicBoolean __fin = finalizeFlag;
             if (__fin != null && __fin.get()) {
                 // 打断前（被截断的流式回答）token，供 finalize marker 报告叠加值
                 long preP = 0L, preC = 0L;
@@ -434,9 +437,6 @@ public class FixedAgentExecuteStrategy implements IExecuteStrategy {
             if (sessionId != null) activeSteers.remove(sessionId, steerState);
             longTermMemoryTurnSnapshot.clearSession(sessionId);
             cn.bugstack.ai.domain.agent.service.memory.ChatMemoryContext.clear();
-            if (sessionId != null) cancelFlags.remove(sessionId);
-            if (sessionId != null) finalizeFlags.remove(sessionId);
-            if (sessionId != null) cancelTriggers.remove(sessionId);
             if (sessionId != null && mcpToolCatalogService != null) mcpToolCatalogService.clearNeeds(sessionId);
             if (runId != null && mcpToolCatalogService != null) mcpToolCatalogService.cleanupRun(runId);
             cn.bugstack.ai.domain.agent.service.execute.common.ReasoningContentFilter.clearLatestReasoning(sessionId);
@@ -447,38 +447,28 @@ public class FixedAgentExecuteStrategy implements IExecuteStrategy {
 
     @Override
     public void cancelExecute(String sessionId) {
-        AtomicBoolean flag = cancelFlags.get(sessionId);
-        if (flag != null) {
-            flag.set(true);
-            // 立即截断在飞流式调用；line 297 流式返回后检查 cancelled→break，不走 finalize
-            reactor.core.publisher.Sinks.One<Object> t = cancelTriggers.get(sessionId);
-            if (t != null) t.tryEmitValue(Boolean.TRUE);
-            log.info("[FixedAgent] cancelExecute called for sessionId={}", sessionId);
-        }
+        control(sessionId, null, Control.CANCEL, null);
     }
 
-    /** 立即回答：置标记 + 截断当前在飞流式 call；流式返回后 fixedFinalizeNow 关思考补一发收尾。 */
     @Override
     public void finalizeExecute(String sessionId) {
-        AtomicBoolean flag = finalizeFlags.get(sessionId);
-        if (flag != null) {
-            flag.set(true);
-            reactor.core.publisher.Sinks.One<Object> t = cancelTriggers.get(sessionId);
-            if (t != null) t.tryEmitValue(Boolean.TRUE);
-            log.info("[FixedAgent] finalizeExecute (answer-now) for sessionId={}", sessionId);
-        }
+        control(sessionId, null, Control.FINALIZE, null);
     }
 
-    /** 引导回复：写入新想法 + 截断当前流式;流式返回后 fixedSteerRerun 折入想法重做(思考不关、工具保留)。 */
     @Override
     public void steerExecute(String sessionId, String idea) {
-        if (sessionId == null || idea == null || idea.isBlank()) return;
+        control(sessionId, null, Control.STEER, idea);
+    }
+
+    @Override
+    public boolean control(String sessionId, String runId, Control action, String idea) {
+        if (sessionId == null || (action == Control.STEER && (idea == null || idea.isBlank()))) return false;
         FixedSteerState state = activeSteers.get(sessionId);
-        if (state == null) return;
-        SteerSignal signal = state.offer(idea);
-        if (signal == null) return;
+        if (state == null || (runId != null && !runId.equals(state.runId))) return false;
+        SteerSignal signal = state.offer(action, idea);
+        if (signal == null) return false;
         if (signal.trigger() != null) signal.trigger().tryEmitValue(Boolean.TRUE);
-        log.info("[FixedAgent] steerExecute sessionId={} ideaLen={}", sessionId, idea.length());
+        return true;
     }
 
     private void sendStepStart(ResponseBodyEmitter emitter, String stepId, String displayName, String sessionId) {
@@ -897,7 +887,8 @@ public class FixedAgentExecuteStrategy implements IExecuteStrategy {
                     .doOnNext(__activity::markDecodedResponse);
             cn.bugstack.ai.domain.agent.service.execute.common.StreamingActivityTracker
                 .timeoutOnInactivity(flux, __activity, Duration.ofSeconds(streamingIdleTimeoutSeconds),
-                        Duration.ofSeconds(streamingFirstResponseTimeoutSeconds), Duration.ofSeconds(streamingToolTimeoutSeconds))
+                        Duration.ofSeconds(streamingFirstResponseTimeoutSeconds), Duration.ofSeconds(streamingToolTimeoutSeconds),
+                        Duration.ofSeconds(streamingToolArgumentTimeoutSeconds))
                 .map(cr -> {
                     if (cr.chatResponse() != null) last[0] = cr.chatResponse();
                     String raw = cr.chatResponse() != null && cr.chatResponse().getResult() != null
@@ -1010,7 +1001,8 @@ public class FixedAgentExecuteStrategy implements IExecuteStrategy {
                     .doOnNext(__activity::markDecodedResponse);
             cn.bugstack.ai.domain.agent.service.execute.common.StreamingActivityTracker
                 .timeoutOnInactivity(flux, __activity, Duration.ofSeconds(streamingIdleTimeoutSeconds),
-                        Duration.ofSeconds(streamingFirstResponseTimeoutSeconds), Duration.ofSeconds(streamingToolTimeoutSeconds))
+                        Duration.ofSeconds(streamingFirstResponseTimeoutSeconds), Duration.ofSeconds(streamingToolTimeoutSeconds),
+                        Duration.ofSeconds(streamingToolArgumentTimeoutSeconds))
                 .map(cr -> {
                     if (cr.chatResponse() != null) last[0] = cr.chatResponse();
                     String raw = cr.chatResponse() != null && cr.chatResponse().getResult() != null

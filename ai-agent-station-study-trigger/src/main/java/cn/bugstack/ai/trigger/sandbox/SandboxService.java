@@ -1,5 +1,7 @@
 package cn.bugstack.ai.trigger.sandbox;
 
+import cn.bugstack.ai.domain.agent.service.execute.common.FlowStepOutputs;
+import cn.bugstack.ai.domain.agent.service.execute.common.FlowStepOutputs.ReferenceUse;
 import cn.bugstack.ai.domain.agent.service.execute.common.MeteredToolCallback;
 import cn.bugstack.ai.domain.agent.service.execute.common.RunBudgetRegistry;
 import cn.bugstack.ai.domain.agent.service.sandbox.ISandboxService;
@@ -94,6 +96,11 @@ public class SandboxService implements ISandboxService {
     }
 
     @Override
+    public String unavailableReason() {
+        return enabled ? "NOT_CONFIGURED" : "DISABLED";
+    }
+
+    @Override
     public boolean available() {
         return enabled && client.configured();
     }
@@ -113,6 +120,26 @@ public class SandboxService implements ISandboxService {
         }
         if (args == null || !args.isObject()) return error("INVALID_ARGUMENTS", "参数必须是 JSON 对象");
         String code = stripFence(args.path("code").asText(""));
+        FlowStepOutputs view = FlowStepOutputs.from(scope);
+        if (args.has("codeRef")) {
+            if (args.has("code") || view == null || !args.path("codeRef").isTextual())
+                return error("INVALID_ARGUMENTS", "只能使用 code 或上游 Python codeRef 之一");
+            String handle = args.path("codeRef").asText();
+            var ref = view.artifact(handle);
+            if (ref == null || !"CODE".equals(ref.getKind()))
+                return view.referenceError(ReferenceUse.CODE, handle, "仅支持本步骤可见的 Python 代码产物");
+            try {
+                Map<String,Object> saved = outcomes.artifact(userId, ref.getArtifactId(), ref.getRevision());
+                JsonNode content = (JsonNode) saved.get("content");
+                if (!"CODE".equals(saved.get("format"))
+                        || !Set.of("python","python3","py").contains(content.path("language").asText().toLowerCase(Locale.ROOT))) {
+                    return view.referenceError(ReferenceUse.CODE, handle, "仅支持已保存的 Python 代码");
+                }
+                code = content.path("code").asText("");
+            } catch (ResponseStatusException unavailable) {
+                return view.referenceError(ReferenceUse.CODE, handle, "指定版本已不可读");
+            }
+        }
         if (code.isBlank()) return error("INVALID_ARGUMENTS", "缺少 code：请提供完整的 Python 代码");
         if (code.length() > 100_000) return error("INVALID_ARGUMENTS", "代码不能超过 100000 个字符");
         List<String> ids = new ArrayList<>();
@@ -122,25 +149,49 @@ public class SandboxService implements ISandboxService {
             }
             args.path("inputFiles").forEach(id -> { if (!ids.contains(id.asText())) ids.add(id.asText()); });
         }
-        boolean keepFiles = !(Boolean.TRUE.equals(scope.get(MeteredToolCallback.DEBUG_READ_ONLY_KEY))
-                || Boolean.TRUE.equals(scope.get("agent.eval")) || Boolean.TRUE.equals(scope.get("agent.evaluation"))
-                || runId.startsWith("eval-") || sessionId != null && sessionId.startsWith("eval-"));
-        List<ChatFileService.SandboxInput> inputs = new ArrayList<>();
+        boolean evaluation = Boolean.TRUE.equals(scope.get("agent.eval")) || Boolean.TRUE.equals(scope.get("agent.evaluation"))
+                || runId.startsWith("eval-") || sessionId != null && sessionId.startsWith("eval-");
+        boolean keepFiles = !evaluation && !Boolean.TRUE.equals(scope.get(MeteredToolCallback.DEBUG_READ_ONLY_KEY));
+        List<SandboxClient.Input> inputs = new ArrayList<>();
+        List<ChatFileService.SandboxInput> attachments = new ArrayList<>();
         try {
             for (String id : ids) {
                 if (sessionId == null) return error("INVALID_INPUT_FILE", "当前对话没有附件");
-                inputs.add(files.sandboxInput(userId, sessionId, id));
+                var attachment = files.sandboxInput(userId, sessionId, id);
+                attachments.add(attachment);
+                inputs.add(new SandboxClient.Input(attachment.name(), attachment.path()));
+            }
+            if (args.has("inputRefs")) {
+                JsonNode refs = args.path("inputRefs");
+                if (view == null || !refs.isArray() || refs.size() + inputs.size() > 10)
+                    return error("INVALID_INPUT_FILE", "inputRefs 仅限上游产物，与附件合计最多 10 个");
+                long total = 0;
+                for (JsonNode handle : refs) {
+                    var ref = view.artifact(handle.asText(""));
+                    if (ref == null) return view.referenceError(ReferenceUse.INPUT, handle.asText(), "上游产物引用无效");
+                    WorkspaceOutcomeService.Export file;
+                    try {
+                        file = outcomes.export(userId, ref.getArtifactId(), ref.getRevision());
+                    } catch (ResponseStatusException unavailable) {
+                        return view.referenceError(ReferenceUse.INPUT, handle.asText(), "上游文件版本已不可读");
+                    }
+                    String name = file.filename();
+                    total += file.bytes().length;
+                    if (total > MAX_OUTPUT_BYTES || name.isBlank() || name.equals(".") || name.equals("..")
+                            || name.matches("(?s).*[\\\\/\\p{Cntrl}].*") || inputs.stream().anyMatch(i -> name.equals(i.name())))
+                        return error("INVALID_INPUT_FILE", "上游文件同名、名称无效或总量超出 20 MB");
+                    inputs.add(new SandboxClient.Input(name, null, file.bytes()));
+                }
             }
             Map<String, Object> meta = new LinkedHashMap<>();
             meta.put("run", runKey(runId));
             meta.put("user", userKey(userId));
             meta.put("kind", "python");
             meta.put("timeoutSeconds", execTimeoutSeconds);
-            JsonNode submitted = client.submit(meta, code, inputs.stream()
-                    .map(i -> new SandboxClient.Input(i.name(), i.path())).toList());
+            JsonNode submitted = client.submit(meta, code, inputs);
             JsonNode result = await(submitted.path("executionId").asText(), progress, scope);
             return respond(result, submitted.path("executionId").asText(), userId, sessionId, runId, toolCallId,
-                    args.path("purpose").asText(""), keepFiles);
+                    args.path("purpose").asText(""), keepFiles, evaluation);
         } catch (ChatFileService.Rejected rejected) {
             return error("INVALID_INPUT_FILE", rejected.getMessage());
         } catch (SandboxClient.SandboxUnavailable unavailable) {
@@ -152,7 +203,7 @@ public class SandboxService implements ISandboxService {
             Thread.currentThread().interrupt();
             throw new CancellationException("任务已取消");
         } finally {
-            for (ChatFileService.SandboxInput input : inputs) {
+            for (ChatFileService.SandboxInput input : attachments) {
                 if (input.temporary()) {
                     try { Files.deleteIfExists(input.path()); } catch (IOException ignored) { }
                 }
@@ -180,7 +231,7 @@ public class SandboxService implements ISandboxService {
     }
 
     private String respond(JsonNode result, String executionId, String userId, String sessionId, String runId,
-                           String toolCallId, String purpose, boolean keepFiles) throws IOException, InterruptedException {
+                           String toolCallId, String purpose, boolean keepFiles, boolean evaluation) throws IOException, InterruptedException {
         String status = result.path("status").asText("ERROR");
         if ("BUSY".equals(status)) {
             return error("SANDBOX_BUSY", result.path("message").asText("沙箱繁忙") + "。可以稍后再试，或告诉用户当前排队的人较多");
@@ -202,7 +253,19 @@ public class SandboxService implements ISandboxService {
             String name = file.path("name").asText("output");
             ObjectNode entry = saved.addObject().put("name", name).put("size", file.path("size").asLong());
             if (!keepFiles) {
-                entry.put("saved", false).put("reason", "调试或评测模式不保存文件");
+                entry.put("saved", false).put("isolated", true).put("reason", "调试或评测模式不保存文件");
+                if (evaluation) {
+                    // Read once to check that the runner can return the declared, non-empty file.
+                    // Never persist, publish a card, or put bytes into the trace.
+                    boolean readable = false;
+                    try {
+                        long expected = file.path("size").asLong(-1);
+                        if (expected > 0 && expected <= MAX_OUTPUT_BYTES && file.path("index").isIntegralNumber()) {
+                            readable = client.output(executionId, file.path("index").asInt(), MAX_OUTPUT_BYTES).length == expected;
+                        }
+                    } catch (IOException ignored) { /* report only */ }
+                    entry.put("evaluationCheck", readable);
+                }
                 continue;
             }
             try {
@@ -221,7 +284,7 @@ public class SandboxService implements ISandboxService {
             }
         }
         if (result.path("skippedOutputs").size() > 0) out.set("skippedFiles", result.path("skippedOutputs"));
-        out.put("notice", NOTICE);
+        out.put("notice", keepFiles ? NOTICE : "调试或评测模式不保存个人产物；请勿声称文件已保存或提供下载链接。");
         return out.toString();
     }
 

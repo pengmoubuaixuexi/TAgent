@@ -449,6 +449,12 @@ public class WorkspaceOutcomeService {
             output.append('"').append(text.replace("\"","\"\"")).append('"');
         }output.append("\r\n");
     }
+    void validateDraft(JsonNode input) {
+        exactFields(input,Set.of("title","format","content"));
+        WorkspaceService.text(input,"title",1,160);
+        validateContent(WorkspaceService.text(input,"format",1,16),input.get("content"));
+    }
+
     JsonNode validateContent(String format,JsonNode value) {
         if(value==null||!value.isObject())throw WorkspaceService.bad("content 必须为 JSON 对象；MARKDOWN 示例：{\"markdown\":\"# 标题\\n正文\"}，不要直接填写原始正文");
         if(value.toString().length()>MAX_CONTENT_CHARS)throw WorkspaceService.bad("content 编码后不能超过 200000 字符");

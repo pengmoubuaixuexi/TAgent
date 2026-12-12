@@ -654,7 +654,11 @@ public class AiAgentController implements IAiAgentService {
         if (sessionId == null || sessionId.isBlank()) {
             return Response.<Boolean>builder().code(ResponseCode.UN_ERROR.getCode()).info("缺少 sessionId").data(false).build();
         }
-        agentDispatchService.finalizeExecute(sessionId);
+        String runId = request.get("runId") instanceof String value ? value : null;
+        if (runId == null || runId.isBlank() || !agentDispatchService.finalizeExecute(sessionId, runId)) {
+            return Response.<Boolean>builder().code(ResponseCode.UN_ERROR.getCode())
+                    .info("当前运行已变化或暂不接受干预，请刷新后重试").data(false).build();
+        }
         log.info("[AnswerNow] sessionId={}", sessionId);
         return Response.<Boolean>builder().code(ResponseCode.SUCCESS.getCode()).info("已请求立即回答").data(true).build();
     }
@@ -672,7 +676,11 @@ public class AiAgentController implements IAiAgentService {
         if (sessionId == null || sessionId.isBlank() || idea == null || idea.isBlank()) {
             return Response.<Boolean>builder().code(ResponseCode.UN_ERROR.getCode()).info("缺少 sessionId 或 idea").data(false).build();
         }
-        agentDispatchService.steerExecute(sessionId, idea);
+        String runId = request.get("runId") instanceof String value ? value : null;
+        if (runId == null || runId.isBlank() || !agentDispatchService.steerExecute(sessionId, runId, idea)) {
+            return Response.<Boolean>builder().code(ResponseCode.UN_ERROR.getCode())
+                    .info("当前运行已变化或暂不接受干预，请刷新后重试").data(false).build();
+        }
         log.info("[Steer] sessionId={} ideaLen={}", sessionId, idea.length());
         return Response.<Boolean>builder().code(ResponseCode.SUCCESS.getCode()).info("已提交引导").data(true).build();
     }

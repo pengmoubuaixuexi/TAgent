@@ -27,7 +27,9 @@ import java.util.UUID;
 @Component
 public class SandboxClient {
 
-    public record Input(String name, Path file) { }
+    public record Input(String name, Path file, byte[] data) {
+        public Input(String name, Path file) { this(name, file, null); }
+    }
 
     public static final class SandboxUnavailable extends IOException {
         public SandboxUnavailable(String message) { super(message); }
@@ -59,7 +61,7 @@ public class SandboxClient {
                     + input.name().replace("\"", "_").replace("\r", "_").replace("\n", "_")
                     + "\"\r\nContent-Type: application/octet-stream\r\n\r\n";
             parts.add(header.getBytes(StandardCharsets.UTF_8));
-            parts.add(input.file());
+            parts.add(input.data() == null ? input.file() : input.data());
             parts.add("\r\n".getBytes(StandardCharsets.UTF_8));
         }
         parts.add(("--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));

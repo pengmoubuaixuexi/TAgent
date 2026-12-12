@@ -59,7 +59,11 @@ public class FixedSteerIsolationTest {
                 try { f.run("run-1"); } catch (Exception e) { throw new RuntimeException(e); }
             });
             assertTrue("Fixed stream did not start", subscribed.await(5, TimeUnit.SECONDS));
-            f.strategy.steerExecute(SESSION, "new constraint");
+            for (var signal : cn.bugstack.ai.domain.agent.service.IExecuteStrategy.Control.values()) {
+                org.junit.Assert.assertFalse(f.strategy.control(SESSION,"previous-run",signal,"stale idea"));
+            }
+            assertTrue(f.strategy.control(SESSION, "run-1",
+                    cn.bugstack.ai.domain.agent.service.IExecuteStrategy.Control.STEER, "new constraint"));
             running.get(10, TimeUnit.SECONDS);
 
             verify(f.client, times(1)).prompt();

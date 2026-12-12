@@ -328,6 +328,15 @@ public class RunTraceStore implements TraceSink {
                 summary.put("messages", request.path("messageCount").asInt());
                 summary.put("newMessages", request.path("messages").size());
                 summary.put("tools", request.path("toolNames").size());
+                for (String key : List.of("reasoningChars", "contentChars", "finishReason"))
+                    if (reply.has(key)) summary.put(key, reply.get(key));
+                if (payload.has("timings")) summary.put("timings", payload.get("timings"));
+                if (payload.has("toolDecision")) summary.put("toolDecision", payload.get("toolDecision"));
+                if (request.has("toolNames")) {
+                    List<String> names = new ArrayList<>();
+                    for (JsonNode name : request.path("toolNames")) names.add(name.asText());
+                    summary.put("toolNames", names);
+                }
                 if (payload.has("purpose")) summary.put("purpose", payload.path("purpose").asText());
                 summary.put("httpStatus", payload.path("httpStatus").asInt());
                 summary.put("reply", preview(reply.path("content"), 200));
@@ -339,6 +348,7 @@ public class RunTraceStore implements TraceSink {
             }
             case "TOOL" -> {
                 summary.put("source", payload.path("source").asText());
+                if (payload.has("repeat")) summary.put("repeat", payload.path("repeat").asText());
                 summary.put("arguments", preview(payload.path("arguments"), 200));
                 summary.put("result", preview(payload.path("result"), 200));
                 summary.put("resultChars", payload.path("resultChars").asInt());

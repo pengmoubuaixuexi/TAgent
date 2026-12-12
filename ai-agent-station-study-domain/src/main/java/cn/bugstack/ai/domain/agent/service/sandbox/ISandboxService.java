@@ -29,6 +29,28 @@ public interface ISandboxService {
                     """)
             .build();
 
+    /** Only the authenticated Flow consumer with artifact inputs sees these additional fields. */
+    ToolDefinition FLOW_DEFINITION = flowDefinition();
+
+    private static ToolDefinition flowDefinition() {
+        try {
+            var schema = (com.fasterxml.jackson.databind.node.ObjectNode)
+                    new com.fasterxml.jackson.databind.ObjectMapper().readTree(DEFINITION.inputSchema());
+            schema.remove("required");
+            var properties = (com.fasterxml.jackson.databind.node.ObjectNode) schema.get("properties");
+            properties.putObject("codeRef").put("type", "string").put("description", "上游已保存的 Python CODE 的 outputId，与 code 二选一");
+            properties.putObject("inputRefs").put("type", "array").put("maxItems", 10)
+                    .put("description", "本步骤清单中已保存的产物 outputId。按原版本放入只读 /input，MARKDOWN 导出为 .md，TABLE 为 .csv，"
+                            + "CODE、FILE、IMAGE 保留文件名。请按 /input 实际文件名读取，标题不一定是文件名。与附件合计不超过 10 个")
+                    .putObject("items").put("type", "string");
+            return ToolDefinition.builder().name(TOOL_NAME).description(DEFINITION.description()
+                    + "必须提供 code 或 codeRef 之一。处理上游产物优先用 inputRefs 读取原文件，不要把数据逐条重写进 code。"
+                    + "inputRefs 与 inputFiles 可合用。").inputSchema(schema.toString()).build();
+        } catch (java.io.IOException invalidSchema) {
+            throw new IllegalStateException(invalidSchema);
+        }
+    }
+
     /** Live status of one execution, reported while it waits or runs. */
     interface Progress {
         void queued(int ahead);
@@ -37,6 +59,9 @@ public interface ISandboxService {
     }
 
     boolean available();
+
+    /** Local configuration only. No network probe on the model request path. */
+    default String unavailableReason() { return "UNAVAILABLE"; }
 
     /** Executes one run_python call. The scope is the request's trusted ToolContext. Returns a JSON result for the model. */
     String run(String toolCallId, String arguments, Map<String, Object> trustedScope, Progress progress);

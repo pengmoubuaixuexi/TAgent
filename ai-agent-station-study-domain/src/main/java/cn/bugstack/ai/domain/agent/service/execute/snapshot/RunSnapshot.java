@@ -36,6 +36,8 @@ public class RunSnapshot {
     private Integer redoFromStep;
     private String status;
     private String lastError;
+    /** Captured at terminal transition, before the asynchronously observed final timeline checkpoint. */
+    private Map<String,Object> delivery;
     private Long createdAt;
     private Long updatedAt;
     private Long expiresAt;

@@ -53,6 +53,18 @@ public class AgentPreparationDispatchTest {
     }
 
     @Test
+    public void staleControlCannotReachCurrentWorker() throws Exception {
+        Fixture f = new Fixture();
+        f.service.dispatch(f.command, new ResponseBodyEmitter());
+        assertFalse(f.service.cancelExecute("session", "old"));
+        assertFalse(f.service.steerExecute("session", "old", "old idea"));
+        assertFalse(f.service.finalizeExecute("session", "old"));
+        verifyNoInteractions(f.strategy);
+        f.worker.get().run();
+        verify(f.strategy).execute(eq(f.command), any());
+    }
+
+    @Test
     public void cancellationWhileQueuedPreventsAssemblyAndStrategy() throws Exception {
         Fixture f = new Fixture();
         f.service.dispatch(f.command, new ResponseBodyEmitter());

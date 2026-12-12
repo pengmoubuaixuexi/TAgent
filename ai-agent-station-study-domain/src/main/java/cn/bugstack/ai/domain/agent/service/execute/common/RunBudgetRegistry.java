@@ -158,6 +158,8 @@ public final class RunBudgetRegistry {
         private final Sinks.One<Void> foregroundEnded = Sinks.one();
         private int models;
         private int tools;
+        private final RunDelivery delivery = new RunDelivery();
+        public RunDelivery delivery() { return delivery; }
         private long reservedTokens;
         private long confirmedTokens;
         /** Input estimate of calls whose usage the provider did not report. */

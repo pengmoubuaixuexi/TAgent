@@ -258,6 +258,7 @@ public class RobustToolCallingManager implements ToolCallingManager {
         // P0-B2b-Step3：请求级强制无工具（repair 专用，类型化 flag，模型不可伪造）——
         // 必须在 delegate / 非执行步 gate / ask_user / request_tool 之前返回空（连元工具也不广播）。
         if (isForceNoTools(options)) {
+            rememberDecision(options, ToolCapabilityProfile.NONE, List.of(), true);
             return new ArrayList<>();
         }
         ToolCapabilityProfile policy = effectivePolicy(options);
@@ -275,8 +276,14 @@ public class RobustToolCallingManager implements ToolCallingManager {
         if (policy.allows(ToolCapability.READ_ATTACHMENT) && attachmentsReadable(options)) {
             base.add(cn.bugstack.ai.domain.agent.service.attachment.ReadAttachmentTool.DEFINITION);
         }
+        FlowStepOutputs view = options == null ? null : FlowStepOutputs.from(options.getToolContext());
+        if (policy.allows(ToolCapability.READ_ATTACHMENT) && view != null && view.hasInputs()) {
+            base.add(FlowStepOutputs.READ);
+        }
         if (policy.allows(ToolCapability.RUN_CODE) && codeExecutionAllowed()) {
-            base.add(cn.bugstack.ai.domain.agent.service.sandbox.ISandboxService.DEFINITION);
+            base.add(view != null && view.hasArtifacts()
+                    ? cn.bugstack.ai.domain.agent.service.sandbox.ISandboxService.FLOW_DEFINITION
+                    : cn.bugstack.ai.domain.agent.service.sandbox.ISandboxService.DEFINITION);
         }
         // policy ceiling 与运行期 availability 取交集；NONE/BUSINESS_ONLY 不得再泄出元工具。
         if (policy.allows(ToolCapability.ASK_USER) && askUserAvailable(options)) {
@@ -285,7 +292,32 @@ public class RobustToolCallingManager implements ToolCallingManager {
         if (policy.allows(ToolCapability.REQUEST_TOOL) && requestToolAvailable()) {
             base.add(REQUEST_TOOL_DEFINITION);
         }
+        rememberDecision(options, policy, base, false);
         return base;
+    }
+
+    /** Record only local decisions. The trace separately reports what was actually sent on the wire. */
+    private void rememberDecision(ToolCallingChatOptions options, ToolCapabilityProfile policy,
+                                  List<ToolDefinition> definitions, boolean forced) {
+        var activity = StreamingActivityTracker.from(options == null ? null : options.getToolContext());
+        if (activity == null) return;
+        try {
+            Map<String,String> reasons = new java.util.LinkedHashMap<>();
+            reasons.put("profile", forced ? "FORCED_OFF" : policy.name());
+            Set<String> offered = definitions.stream().map(ToolDefinition::name).collect(java.util.stream.Collectors.toSet());
+            if (!offered.contains("run_python")) {
+                reasons.put("run_python", !policy.allows(ToolCapability.RUN_CODE) ? "STAGE"
+                        : workspaceNodePolicy != null && !workspaceNodePolicy.codeExecution() ? "NODE_DISABLED"
+                        : sandboxService == null ? "NO_SERVICE" : sandboxService.unavailableReason());
+            }
+            if (!offered.contains("create_artifact")) reasons.put("create_artifact",
+                    !policy.allows(ToolCapability.CREATE_ARTIFACT) ? "STAGE" : runArtifactService == null ? "NO_SERVICE" : "RECOVERY_LIMIT");
+            if (!offered.contains("read_attachment")) reasons.put("read_attachment",
+                    !policy.allows(ToolCapability.READ_ATTACHMENT) ? "STAGE" : "NO_READABLE_INPUT");
+            if (offered.stream().allMatch(this::isReservedMetaToolName)) reasons.put("business",
+                    !policy.allows(ToolCapability.BUSINESS_TOOL) ? "STAGE" : "NO_CALLBACK");
+            activity.toolDecision(reasons);
+        } catch (RuntimeException ignored) { /* Diagnostic gaps never alter tool selection. */ }
     }
 
     /**
@@ -424,6 +456,11 @@ public class RobustToolCallingManager implements ToolCallingManager {
         ToolExecutionResult invalidArguments = rejectMalformedArguments(prompt, normalized);
         if (invalidArguments != null) return invalidArguments;
         Set<String> denied = findPolicyDeniedToolNames(normalized, policy);
+        if (hasToolCall(normalized, this::isStepOutputName)) {
+            FlowStepOutputs view = prompt.getOptions() instanceof ToolCallingChatOptions o
+                    ? FlowStepOutputs.from(o.getToolContext()) : null;
+            if (view == null || !view.hasInputs()) denied.add(FlowStepOutputs.NAME);
+        }
         if (workspaceNodePolicy!=null) {
             for (var generation:normalized.getResults()) {
                 if (generation.getOutput()==null || !generation.getOutput().hasToolCalls()) continue;
@@ -443,6 +480,7 @@ public class RobustToolCallingManager implements ToolCallingManager {
         boolean askUserActive = userInputGate != null && userInputGate.isEnabled() && hasAskUserCall(normalized);
         boolean requestToolActive = requestToolAvailable() && hasRequestToolCall(normalized);
         if (askUserActive || requestToolActive || hasToolCall(normalized, this::isInspectResultName)
+                || hasToolCall(normalized, this::isStepOutputName)
                 || hasToolCall(normalized, this::isCreateArtifactName)
                 || hasToolCall(normalized, this::isReadAttachmentName)
                 || hasToolCall(normalized, this::isRunPythonName)) {
@@ -498,7 +536,7 @@ public class RobustToolCallingManager implements ToolCallingManager {
                 ToolCapability needed = isAskUserName(tc.name()) ? ToolCapability.ASK_USER
                         : isRequestToolName(tc.name()) ? ToolCapability.REQUEST_TOOL
                         : isCreateArtifactName(tc.name()) ? ToolCapability.CREATE_ARTIFACT
-                        : isReadAttachmentName(tc.name()) ? ToolCapability.READ_ATTACHMENT
+                        : (isReadAttachmentName(tc.name()) || isStepOutputName(tc.name())) ? ToolCapability.READ_ATTACHMENT
                         : isRunPythonName(tc.name()) ? ToolCapability.RUN_CODE
                         : ToolCapability.BUSINESS_TOOL;
                 if (!policy.allows(needed)) denied.add(tc.name());
@@ -560,6 +598,16 @@ public class RobustToolCallingManager implements ToolCallingManager {
 
     private boolean isRequestToolName(String name) {
         return name != null && REQUEST_TOOL_TOOL_NAME.equalsIgnoreCase(name);
+    }
+
+    private boolean allowedFlowEvidence(FlowStepOutputs view, String arguments) {
+        if (arguments == null || arguments.length() > 4096) return false;
+        try { return view.permitsEvidence(ASK_USER_JSON.readTree(arguments).path("resultRef").asText("")); }
+        catch (Exception malformed) { return false; }
+    }
+
+    private boolean isStepOutputName(String name) {
+        return FlowStepOutputs.NAME.equalsIgnoreCase(name);
     }
 
     private boolean isInspectResultName(String name) {
@@ -646,12 +694,22 @@ public class RobustToolCallingManager implements ToolCallingManager {
                 responses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), runAskUser(prompt, sessionId, tc, stepLabel)));
             } else if (requestToolActive && isRequestToolName(tc.name())) {
                 responses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), runRequestTool(prompt, tc, sessionId, stepLabel)));
+            } else if (isStepOutputName(tc.name())) {
+                Map<String,Object> scope = ((ToolCallingChatOptions) prompt.getOptions()).getToolContext();
+                RunBudgetRegistry.State budget = RunBudgetRegistry.find(scope);
+                if (budget != null) budget.reserveTool();
+                FlowStepOutputs view = FlowStepOutputs.from(scope);
+                responses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(),
+                        view.inspect(tc.arguments(), scope, runArtifactService, toolResultReferenceService)));
             } else if (isInspectResultName(tc.name())) {
                 Map<String, Object> scope = prompt.getOptions() instanceof ToolCallingChatOptions options
                         && options.getToolContext() != null ? options.getToolContext() : Map.of();
                 RunBudgetRegistry.State budget = RunBudgetRegistry.find(scope);
                 if (budget != null) budget.checkActive();
-                String result = toolResultReferenceService == null
+                FlowStepOutputs view = FlowStepOutputs.from(scope);
+                String result = view != null && !allowedFlowEvidence(view, tc.arguments())
+                        ? "{\"ok\":false,\"error\":\"RESULT_NOT_AVAILABLE\",\"message\":\"仅可读取本步骤或已传入的上游工具结果\"}"
+                        : toolResultReferenceService == null
                         ? "{\"ok\":false,\"error\":\"RESULT_NOT_AVAILABLE\",\"message\":\"结果读取未启用\"}"
                         : toolResultReferenceService.inspect(tc.arguments(), scope);
                 responses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), result));
@@ -733,6 +791,16 @@ public class RobustToolCallingManager implements ToolCallingManager {
             if (activity != null) activity.clearArtifactPhase();
         }
 
+        FlowStepOutputs view = prompt.getOptions() instanceof ToolCallingChatOptions opts
+                ? FlowStepOutputs.from(opts.getToolContext()) : null;
+        RunBudgetRegistry.State runtime = RunBudgetRegistry.find(currentRunId(prompt));
+        for (var receipt : responses) {
+            if (isCreateArtifactName(receipt.name()) || isRunPythonName(receipt.name())) {
+                String name = receipt.name().toLowerCase(java.util.Locale.ROOT);
+                if (view != null) view.rememberSaved(name, receipt.responseData());
+                if (runtime != null) runtime.delivery().observe(name, receipt.responseData());
+            }
+        }
         traceMetaCalls(prompt, calls, responses, metaTimes, stepLabel);
         List<Message> conversationHistory = new ArrayList<>(prompt.getInstructions());
         conversationHistory.add(fullAm);
@@ -1478,7 +1546,7 @@ public class RobustToolCallingManager implements ToolCallingManager {
     }
 
     private boolean isReservedMetaToolName(String name) {
-        return isAskUserName(name) || isRequestToolName(name) || isInspectResultName(name) || isCreateArtifactName(name)
+        return isAskUserName(name) || isRequestToolName(name) || isStepOutputName(name) || isInspectResultName(name) || isCreateArtifactName(name)
                 || isReadAttachmentName(name) || isRunPythonName(name);
     }
 

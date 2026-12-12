@@ -391,44 +391,36 @@ public class FlowAgentExecuteStrategy implements IExecuteStrategy, IFlowPlanRevi
 
     @Override
     public void cancelExecute(String sessionId) {
-        DefaultFlowAgentExecuteStrategyFactory.DynamicContext ctx = activeContexts.get(sessionId);
-        if (ctx != null) {
-            ctx.cancel();
-            ctx.fireCancelTrigger();  // 立即截断在飞流式调用，不等当前 LLM 调用跑完才在下个 checkpoint 生效
-            if (flowPlanReviewService != null && Boolean.TRUE.equals(ctx.getValue("planReviewResumed"))) {
-                String runId = ctx.getValue("runId");
-                Integer attemptCount = ctx.getValue("planReviewAttemptCount");
-                flowPlanReviewService.markExecutionCancelled(runId, "execution cancelled by user", attemptCount);
-            }
-            log.info("[FlowAgent] cancelExecute called for sessionId={}", sessionId);
-        }
+        control(sessionId, null, Control.CANCEL, null);
     }
 
-    /** 立即回答：置 finalize 标记 + 截断当前在飞流式 call；step4 据标记停止调度剩余子步、直接整合。 */
     @Override
     public void finalizeExecute(String sessionId) {
-        DefaultFlowAgentExecuteStrategyFactory.DynamicContext ctx = activeContexts.get(sessionId);
-        if (ctx != null) {
-            ctx.requestFinalize();
-            ctx.fireCancelTrigger();
-            log.info("[FlowAgent] finalizeExecute (answer-now) for sessionId={}", sessionId);
-        }
+        control(sessionId, null, Control.FINALIZE, null);
     }
 
-    /** 引导回复：写入新想法 + 截断当前步（flow 进 step4 后前端已禁引导，此处仍兜底）。 */
     @Override
     public void steerExecute(String sessionId, String idea) {
-        DefaultFlowAgentExecuteStrategyFactory.DynamicContext ctx = activeContexts.get(sessionId);
-        if (ctx != null && idea != null && !idea.isBlank()) {
-            // flow 进入 step4 执行阶段后禁止引导（不消费 steerIdea），忽略以免无意义断流
-            if (Boolean.TRUE.equals(ctx.getValue("flowInExecution"))) {
-                log.info("[FlowAgent] steer ignored: in step4 execution phase, sessionId={}", sessionId);
-                return;
-            }
-            ctx.setSteerIdea(idea);
-            ctx.fireCancelTrigger();
-            log.info("[FlowAgent] steerExecute for sessionId={} ideaLen={}", sessionId, idea.length());
-        }
+        control(sessionId, null, Control.STEER, idea);
     }
 
+    @Override
+    public boolean control(String sessionId, String runId, Control action, String idea) {
+        var ctx = activeContexts.get(sessionId);
+        if (ctx == null || (runId != null && !runId.equals(ctx.getValue("runId")))) return false;
+        switch (action) {
+            case CANCEL -> ctx.cancel();
+            case FINALIZE -> ctx.requestFinalize();
+            case STEER -> {
+                if (idea == null || idea.isBlank()) return false;
+                if (Boolean.TRUE.equals(ctx.getValue("flowInExecution"))) return false;
+                ctx.setSteerIdea(idea);
+            }
+        }
+        ctx.fireCancelTrigger();
+        if (action == Control.CANCEL && flowPlanReviewService != null && Boolean.TRUE.equals(ctx.getValue("planReviewResumed"))) {
+            flowPlanReviewService.markExecutionCancelled(ctx.getValue("runId"), "execution cancelled by user", ctx.getValue("planReviewAttemptCount"));
+        }
+        return true;
+    }
 }

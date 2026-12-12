@@ -318,10 +318,13 @@ public class EvalRunService {
                     agentDispatchService.cancelExecute(sessionId, agentRunId);
                     return;
                 }
-                snapshot = runSnapshotService.find(agentRunId).orElse(null);
-                if (snapshot != null && terminal(snapshot.getStatus())) break;
+                if (runSnapshotService.findStatus(agentRunId).filter(EvalRunService::terminal).isPresent()) {
+                    snapshot = runSnapshotService.find(agentRunId).orElse(null);
+                    if (snapshot != null && terminal(snapshot.getStatus())) break;
+                }
                 Thread.sleep(500L);
             }
+            if (snapshot == null) snapshot = runSnapshotService.find(agentRunId).orElse(null);
             if (snapshot == null || !terminal(snapshot.getStatus())) {
                 agentDispatchService.cancelExecute(sessionId, agentRunId);
                 terminalStatus = "TIMEOUT";
@@ -389,6 +392,8 @@ public class EvalRunService {
         trace.put("agentId", snapshot == null ? null : snapshot.getAgentId());
         trace.put("strategy", snapshot == null ? null : snapshot.getAgentType());
         trace.put("status", terminalStatus);
+        trace.put("executionStatus", snapshot == null ? null : snapshot.getStatus());
+        trace.put("delivery", snapshot == null ? null : snapshot.getDelivery());
         trace.put("startTs", startedMs);
         trace.put("endTs", startedMs + latency);
         trace.put("startTime", started.format(TRACE_TIME_FORMAT));

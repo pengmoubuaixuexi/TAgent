@@ -186,7 +186,9 @@ Decompose complex tasks into dependency-aware steps:
 | Step3 | Parse plan into DAG | - |
 | Step4 | Execute in parallel respecting dependencies | ✅ |
 
-Analysis and planning read names and descriptions from the execution nodes' authorized MCP catalog without connecting or loading every tool. `request_tool` and business calls are deferred to execution. `ask_user` follows stage permissions; Auto final summaries and Flow final synthesis may use built-in `create_artifact` without enabling business MCP calls.
+Analysis and planning read tool descriptions from the execution nodes' authorized MCP catalog. Execution handles `request_tool` and business calls. Flow can create an artifact during final synthesis. Auto reuses saved documents once the review confirms delivery.
+
+For example, a charting step can preview a table saved by an upstream step with `inspect_step_output`, then pass its versioned reference to `run_python.inputRefs` to read the full table in the sandbox. Use `codeRef` to run saved Python source. Each execution step can read only the outputs supplied by its direct dependencies. See the [runtime guide (Chinese)](docs/dev-ops/RUNTIME_OPTIMIZATIONS.md).
 
 Parallel boundaries:
 - Steps with satisfied dependencies can run concurrently
@@ -396,7 +398,7 @@ Image URLs, selected files, and clipboard images follow one normalization path: 
 
 ## 🎮 In-Execution Intervention
 
-All three modes (Auto, Flow, Fixed) support `steer`, `answer_now`, and `cancel`. Frontend button toggles to cancel state; steering reuses main input box, no separate popup.
+Auto, Flow and Fixed support `steer`, `answer_now` and `cancel`. Send both `sessionId` and the current `runId` from the SSE stream with every intervention. The server rejects stale requests so they cannot affect the next run in the same conversation.
 
 ### Steering (steer)
 
@@ -406,6 +408,7 @@ Content-Type: application/json
 
 {
   "sessionId": "session_demo_001",
+  "runId": "550e8400-e29b-41d4-a716-446655440000",
   "idea": "Focus on engineering feasibility and risk control"
 }
 ```
@@ -426,7 +429,8 @@ POST /api/v1/agent/answer_now
 Content-Type: application/json
 
 {
-  "sessionId": "session_demo_001"
+  "sessionId": "session_demo_001",
+  "runId": "550e8400-e29b-41d4-a716-446655440000"
 }
 ```
 
@@ -450,12 +454,13 @@ POST /api/v1/agent/cancel
 Content-Type: application/json
 
 {
-  "sessionId": "session_demo_001"
+  "sessionId": "session_demo_001",
+  "runId": "550e8400-e29b-41d4-a716-446655440000"
 }
 ```
 
 Behavior:
-- Broadcast cancel signal to Fixed, Auto, Flow strategies
+- Cancel only the matching active run
 - In-flight LLM stream terminates quickly via cancel trigger
 - Cancelled execution skips remaining steps & finalize
 - Frontend aborts local fetch after `/cancel` call to sync backend state
@@ -650,7 +655,9 @@ Incremental scripts located in:
 docs/dev-ops/sql-migrations
 ```
 
-Initialize a new database from the baseline in the deployment guide, then apply the missing migrations through `V078`. To upgrade from a V075 database, back it up and apply **V076 → V077 → V078** in order before starting v2.3.0. These migrations add project spaces, source citations, and versioned originals. See the [v2.3.0 upgrade guide](docs/dev-ops/V2_UPGRADE.md#v230-升级).
+Upgrading from v2.3.0 to v2.4.0 requires no new SQL. Deploy the backend and static pages together, reload open tabs and include `runId` in custom clients' steering and immediate-answer requests.
+
+Initialize a new database from the baseline in the deployment guide, then apply the missing migrations through `V078`. To upgrade from a V075 database, back it up and apply **V076 → V077 → V078** in order. These migrations add project spaces, source citations, and versioned originals. See the [v2.3.0 upgrade guide](docs/dev-ops/V2_UPGRADE.md#v230-升级).
 
 ### Build
 

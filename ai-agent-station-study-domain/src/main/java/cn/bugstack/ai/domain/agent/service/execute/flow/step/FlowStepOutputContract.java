@@ -5,8 +5,7 @@ import java.util.regex.Pattern;
 
 /**
  * Builds the canonical handoff contract for every Flow DAG step.
- * The next step consumes the "输出数据" field, so that field must contain the
- * planned deliverable itself instead of metadata that merely describes it.
+ * Unsaved content is handed off verbatim. The runtime binds saved outputs separately.
  */
 public final class FlowStepOutputContract {
 
@@ -36,14 +35,14 @@ public final class FlowStepOutputContract {
         if (success != null) {
             contract.append("- 计划规定的成功标准：").append(success).append("\n");
         }
-        contract.append("- 回复末尾的『输出数据』必须直接包含上述交付物本身；"
+        contract.append("- 已成功保存的产物由系统按版本传递，只写关键结论。以下完整性要求仅适用于未保存的交付物：\n- 回复末尾的『输出数据』必须直接包含上述交付物本身；"
                 + "执行报告、文件名、路径、数量、类型、图表清单和摘要元数据都不能替代交付物。\n");
 
         String classificationSource = (expected == null ? "" : expected) + "\n"
                 + (success == null ? "" : success);
         if (CODE_DELIVERABLE.matcher(classificationSource).find()) {
             contract.append("- 本步骤是代码交付：『输出数据』必须包含从 import/声明到最后一行的完整可运行代码。"
-                    + "即使本步骤已经调用工具把代码写入文件，也仍须传递完整代码，不能只传 file_created、路径、函数清单或图表配置。\n");
+                    + "若没有保存成功，不能只传 file_created、路径、函数清单或图表配置。\n");
         } else if (DOCUMENT_DELIVERABLE.matcher(classificationSource).find()) {
             contract.append("- 本步骤是正文交付：『输出数据』必须包含完整正文，不能只传标题、目录、文件路径或内容摘要。\n");
         } else {

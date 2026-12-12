@@ -39,7 +39,10 @@ public class ToolResultReferenceService {
                 .maxNestingDepth(100).maxStringLength(2_000_000).maxNumberLength(1000).build());
     }
 
-    public record StoredResult(String resultRef, String reason, int originalChars) {
+    public record StoredResult(String resultRef, String reason, int originalChars, String outputType) {
+        public StoredResult(String resultRef, String reason, int originalChars) {
+            this(resultRef, reason, originalChars, null);
+        }
         public boolean stored() { return resultRef != null; }
     }
 
@@ -63,7 +66,7 @@ public class ToolResultReferenceService {
             if (snapshots.saveToolEvidence(runId, userId, evidence)
                     && snapshots.findToolEvidence(runId, userId, reference)
                     .filter(saved -> rawResult.equals(saved.getOutput())).isPresent()) {
-                return new StoredResult(reference, null, rawChars);
+                return new StoredResult(reference, null, rawChars, evidence.getOutputType());
             }
         } catch (RuntimeException failure) {
             StreamingActivityTracker.rethrowCancellation(failure);

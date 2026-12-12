@@ -12,13 +12,17 @@ public interface IAgentDispatchService {
 
     void dispatch(ExecuteCommandEntity requestParameter, ResponseBodyEmitter emitter) throws Exception;
 
-    /** 立即回答：广播给所有策略，持有该 session 的策略中止剩余执行、跳 finalize。 */
+    /** 兼容内部调用，作用于当前运行。外部请求必须使用下方携带 runId 的重载。 */
     default void finalizeExecute(String sessionId) {}
 
-    /** 引导回复：广播新想法给持有该 session 的策略。 */
+    /** 引导当前运行。 */
     default void steerExecute(String sessionId, String idea) {}
 
-    /** 取消执行：广播给所有策略，持有该 session 的策略中止剩余执行并截断在飞流式调用（不产出答案）。 */
+    default boolean finalizeExecute(String sessionId, String runId) { return false; }
+
+    default boolean steerExecute(String sessionId, String runId, String idea) { return false; }
+
+    /** 取消当前运行。 */
     default void cancelExecute(String sessionId) {}
 
     /**
@@ -26,8 +30,7 @@ public interface IAgentDispatchService {
      * newer run that happens to use the same session.
      */
     default boolean cancelExecute(String sessionId, String runId) {
-        cancelExecute(sessionId);
-        return true;
+        return false;
     }
 
     /** Return the active run in this session, or null when the session is free. */

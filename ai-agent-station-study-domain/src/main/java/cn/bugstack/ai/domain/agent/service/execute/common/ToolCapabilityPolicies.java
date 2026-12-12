@@ -17,6 +17,10 @@ public final class ToolCapabilityPolicies {
     public static final ToolCapabilityProfile AUTO_STEP3_QUALITY = ToolCapabilityProfile.DISCOVERY_ONLY;
     public static final ToolCapabilityProfile AUTO_STEP4_SUMMARY = ToolCapabilityProfile.ARTIFACT_ONLY;
 
+    public static ToolCapabilityProfile autoSummary(boolean deliveryConfirmed) {
+        return deliveryConfirmed ? ToolCapabilityProfile.READ_ONLY : AUTO_STEP4_SUMMARY;
+    }
+
     // FLOW reads the executor's authorized metadata; loading is deferred until an actual execution step.
     public static final ToolCapabilityProfile FLOW_STEP1_TOOL_ANALYSIS = ToolCapabilityProfile.CLARIFICATION_ONLY;
     public static final ToolCapabilityProfile FLOW_STEP2_PLANNING = ToolCapabilityProfile.CLARIFICATION_ONLY;

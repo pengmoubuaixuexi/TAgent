@@ -1,6 +1,7 @@
 package cn.bugstack.ai.test.sandbox;
 
 import cn.bugstack.ai.domain.agent.model.valobj.WorkspaceNodePolicy;
+import cn.bugstack.ai.domain.agent.service.execute.common.FlowStepOutputs;
 import cn.bugstack.ai.domain.agent.service.execute.common.RobustToolCallingManager;
 import cn.bugstack.ai.domain.agent.service.execute.common.RunBudgetExceededException;
 import cn.bugstack.ai.domain.agent.service.execute.common.RunBudgetRegistry;
@@ -72,6 +73,50 @@ public class RunPythonToolTest {
 
     private static boolean offered(RobustToolCallingManager manager, OpenAiChatOptions options) {
         return manager.resolveToolDefinitions(options).stream().map(ToolDefinition::name).anyMatch("run_python"::equals);
+    }
+
+    @Test
+    public void fileGuidanceAndExtraFieldsAreScopedToConsumersWithSavedArtifacts() {
+        var manager = new RobustToolCallingManager(ToolCallingManager.builder().build());
+        manager.setSandboxService(new Sandbox());
+        var opts = options(ToolCapabilityProfile.ALL);
+        var view = new FlowStepOutputs("alice",run);
+        opts.getToolContext().put(FlowStepOutputs.KEY,view);
+        view.render(1,"plain result",null,1000);
+        java.util.function.Supplier<ToolDefinition> definition = () -> manager.resolveToolDefinitions(opts).stream()
+                .filter(d -> ISandboxService.isName(d.name())).findFirst().orElseThrow();
+        assertEquals(ISandboxService.DEFINITION.inputSchema(),definition.get().inputSchema());
+        view.rememberSaved("create_artifact","{\"ok\":true,\"artifactId\":\"doc\",\"revision\":1,\"format\":\"MARKDOWN\"}");
+        view.render(2,"saved",view.finish(""),1000);
+        assertTrue(definition.get().description().contains("inputRefs"));
+        assertTrue(definition.get().inputSchema().contains("MARKDOWN"));
+        assertTrue(definition.get().inputSchema().contains("TABLE"));
+        opts.getToolContext().put("agent.run_id","different");
+        assertEquals(ISandboxService.DEFINITION.inputSchema(),definition.get().inputSchema());
+    }
+
+    @Test
+    public void describePolicyDecisionsWithoutChangingActualDefinitions() {
+        var manager = new RobustToolCallingManager(ToolCallingManager.builder().build());
+        var activity = cn.bugstack.ai.domain.agent.service.execute.common.StreamingActivityTracker.start("diag");
+        var options = options(ToolCapabilityProfile.ALL);
+        options.getToolContext().put(cn.bugstack.ai.domain.agent.service.execute.common.StreamingActivityTracker.CONTEXT_KEY,activity);
+        assertFalse(offered(manager,options));
+        assertEquals("NO_SERVICE",activity.toolDecision().get("run_python"));
+        manager.setSandboxService(new Sandbox());
+        assertTrue(offered(manager,options));
+        assertFalse(activity.toolDecision().containsKey("run_python"));
+        var view = new cn.bugstack.ai.domain.agent.service.execute.common.FlowStepOutputs("alice",run);
+        String handle = view.render(1,"handoff",null,2000).split(" ")[1].split("=")[1];
+        options.getToolContext().put(cn.bugstack.ai.domain.agent.service.execute.common.FlowStepOutputs.KEY,view);
+        ToolCapabilities.put(options.getToolContext(),ToolCapabilityProfile.ARTIFACT_ONLY);
+        assertFalse(offered(manager,options));
+        assertEquals("STAGE",activity.toolDecision().get("run_python"));
+        assertTrue(manager.resolveToolDefinitions(options).stream().anyMatch(d->d.name().equals("inspect_step_output")));
+        var read = new ChatResponse(List.of(new Generation(AssistantMessage.builder().content("")
+                .toolCalls(List.of(new AssistantMessage.ToolCall("call","function","inspect_step_output","{\"outputId\":\""+handle+"\"}"))).build())));
+        assertTrue(response(manager.executeToolCalls(new Prompt("x",options),read)).contains("handoff"));
+        assertFalse(response(manager.executeToolCalls(new Prompt("x",options(ToolCapabilityProfile.ALL)),read)).contains("handoff"));
     }
 
     @Test

@@ -185,7 +185,9 @@ Auto 会循环执行，直到任务完成或达到 `maxStep`。Step3 判断失�
 | Step3 | 将计划解析为 DAG | - |
 | Step4 | 按依赖关系并行执行并最终整合 | ✅ |
 
-分析/规划可读取执行节点所绑定 MCP 的工具名称和说明，无需先连接或装载全部工具；实际调用与 `request_tool` 留到执行阶段。`ask_user` 按阶段规则开放，Auto 最终总结与 Flow 最终合成可以使用内置 `create_artifact`，不因此开放业务 MCP。
+分析和规划可读取执行节点授权的 MCP 工具名称和说明，实际调用与 `request_tool` 留到执行阶段。`ask_user` 按阶段规则开放。Flow 最终合成可以创建产物。Auto 在质检确认交付后直接沿用已保存的文档。
+
+例如，第一步把分析结果保存成表格，第二步需要画图。第二步会收到表格的摘要和版本引用，可以用 `inspect_step_output` 先看几行，再通过 `run_python.inputRefs` 把整份表格读入沙箱。已保存的 Python 源码可以用 `codeRef` 直接运行。每个执行步骤只能读取直接依赖提供的结果。详见[运行控制、Flow 结果传递与诊断](docs/dev-ops/RUNTIME_OPTIMIZATIONS.md)。
 
 DAG 中依赖已经满足的步骤可以并行，不同 MCP Server 的工具可以并行，同一个 MCP Server 复用同一连接时保持串行。
 
@@ -362,6 +364,8 @@ Tika 解析 -> 父块切分（标题 / 段落 / 句子边界）-> 子块切分
 
 Auto、Flow、Fixed 三种模式均支持 `steer`、`answer_now` 和 `cancel`。
 
+三种操作都需要同时传入 `sessionId` 和当前运行的 `runId`。请从本轮 SSE 事件获取运行编号。运行已经切换时，旧请求会被拒绝。
+
 ### 引导 steer
 
 ```http
@@ -370,6 +374,7 @@ Content-Type: application/json
 
 {
   "sessionId": "session_demo_001",
+  "runId": "550e8400-e29b-41d4-a716-446655440000",
   "idea": "请重点从工程落地和风险控制角度分析"
 }
 ```
@@ -575,6 +580,8 @@ WEIXIN_API_APP_SECRET=your-weixin-secret
 ```
 
 ### 数据库迁移
+
+从 v2.3.0 升级至 v2.4.0 无需新 SQL，数据库版本保持在 `V078`。请同步更新静态页面和后端，刷新旧页面。自建客户端需更新运行干预参数，详见 [v2.4.0 升级步骤](docs/dev-ops/V2_UPGRADE.md#v240-升级)。
 
 升级至 v2.3.0 时，先备份数据库。在 V075 基础上依次执行缺失的 **V076 → V077 → V078**，再启动新版应用。三份迁移用于项目空间、资料引文和原文件版本。更早的版本先完成先前迁移。详见 [v2.3.0 升级步骤](docs/dev-ops/V2_UPGRADE.md#v230-升级)。
 

@@ -16,6 +16,8 @@ public enum ToolCapabilityProfile {
     NONE(EnumSet.noneOf(ToolCapability.class)),
     /** 交付阶段（Auto Step4 / Flow 最终整合）：保存产物；改进引用的产物时需要读取附件原文。 */
     ARTIFACT_ONLY(EnumSet.of(ToolCapability.CREATE_ARTIFACT, ToolCapability.READ_ATTACHMENT)),
+    /** Auto 汇总已通过质检的交付物时可核对原附件，禁止再次写入。 */
+    READ_ONLY(EnumSet.of(ToolCapability.READ_ATTACHMENT)),
     DISCOVERY_ONLY(EnumSet.of(ToolCapability.REQUEST_TOOL)),
     CLARIFICATION_ONLY(EnumSet.of(ToolCapability.ASK_USER)),
     INTERACTIVE_META(EnumSet.of(ToolCapability.ASK_USER, ToolCapability.REQUEST_TOOL)),

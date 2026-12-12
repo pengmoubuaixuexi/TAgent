@@ -747,6 +747,11 @@ public class RootNode extends AbstractExecuteSupport {
             String content = step.getContent();
             if (content != null && !content.isBlank()) {
                 dynamicContext.setValue("step" + step.getStepNo() + "Result", content);
+                if (step.getOutputs() != null) {
+                    // Reissue local handles for pinned versions only. Evidence ids expire with the source run.
+                    dynamicContext.setValue("step" + step.getStepNo() + "Outputs", step.getOutputs().stream()
+                            .filter(o -> o != null && o.getArtifactId() != null && o.getRevision() > 0).toList());
+                }
                 inheritedCompleted.add(step.getStepNo());
             }
         }

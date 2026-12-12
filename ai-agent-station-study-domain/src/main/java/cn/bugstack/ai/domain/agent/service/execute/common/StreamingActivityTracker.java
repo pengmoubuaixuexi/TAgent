@@ -116,12 +116,14 @@ public final class StreamingActivityTracker {
     }
 
     /** Safe UI state: no arguments, credentials, prompt text or provider payloads. */
-    public record Progress(String phase, String message, long waitSeconds) { }
+    public record Progress(String phase, String message, long waitSeconds, String signal) {
+        public Progress(String phase, String message, long waitSeconds) { this(phase, message, waitSeconds, "stream"); }
+    }
 
     /**
      * Apply an inactivity timeout that can be renewed externally by raw reasoning
      * SSE chunks. Callers mark decoded text/tool-call deltas before passing the
-     * source here; metadata-only/empty keepalive frames intentionally do not renew it.
+     * source here. Transport heartbeats never move the clock for actual model output.
      */
     public static <T> Flux<T> timeoutOnInactivity(Flux<T> source, Activity activity, Duration idleTimeout) {
         return timeoutOnInactivity(source, activity, idleTimeout, idleTimeout, Duration.ofMinutes(5));
@@ -130,10 +132,15 @@ public final class StreamingActivityTracker {
     /** First model response and a real tool operation have separate, finite clocks. */
     public static <T> Flux<T> timeoutOnInactivity(Flux<T> source, Activity activity, Duration idleTimeout,
                                                Duration firstResponseTimeout, Duration toolTimeout) {
+        return timeoutOnInactivity(source, activity, idleTimeout, firstResponseTimeout, toolTimeout, Duration.ofMinutes(5));
+    }
+
+    public static <T> Flux<T> timeoutOnInactivity(Flux<T> source, Activity activity, Duration idleTimeout,
+                                               Duration firstResponseTimeout, Duration toolTimeout, Duration toolArgumentTimeout) {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(activity, "activity");
         Objects.requireNonNull(idleTimeout, "idleTimeout");
-        activity.configureWaits(firstResponseTimeout, toolTimeout);
+        activity.configureWaits(firstResponseTimeout, toolTimeout, toolArgumentTimeout);
         Map<String, String> reasoningContext = ReasoningContentFilter.captureContext();
         Flux<T> watched = source;
         if (!idleTimeout.isZero() && !idleTimeout.isNegative()) {
@@ -168,8 +175,33 @@ public final class StreamingActivityTracker {
         private final AtomicLong advisorSequence = new AtomicLong();
         private volatile Duration firstResponseTimeout = Duration.ofMinutes(5);
         private volatile Duration toolTimeout = Duration.ofMinutes(5);
+        private volatile Duration toolArgumentTimeout = Duration.ofMinutes(5);
+        private volatile boolean generatingArguments;
+        private volatile long lastArgumentHeartbeatNanos;
         private volatile long firstResponseStartedNanos;
         private volatile boolean modelActivityObserved;
+        private volatile long requestStarted;
+        private volatile boolean reasoningSeen, answerSeen, callSeen;
+        private volatile Map<String,String> toolDecision = Map.of();
+
+        public void toolDecision(Map<String,String> decision) { toolDecision = Map.copyOf(decision); }
+        public Map<String,String> toolDecision() { return toolDecision; }
+
+        public void markModelOutput(boolean content, boolean toolCall) {
+            if (content) answerSeen = true;
+            if (toolCall) callSeen = true;
+            recordResponse(toolCall);
+        }
+
+        /** A provider comment is evidence of connectivity only, never of output or tool execution. */
+        public void markProviderHeartbeat() {
+            if (generatingArguments && !cancelled.get()) lastArgumentHeartbeatNanos = System.nanoTime();
+        }
+
+        public void endToolArguments() {
+            generatingArguments = false;
+            lastArgumentHeartbeatNanos = 0L;
+        }
         private volatile java.util.function.Consumer<Progress> progressListener;
         private volatile String lastProgressPhase;
         private volatile long lastProgressNanos;
@@ -223,7 +255,10 @@ public final class StreamingActivityTracker {
             if (firstWait != 0L) return new Progress("awaiting_model", "请求已发送，等待模型开始返回（最长 "
                     + firstResponseTimeout.toSeconds() + " 秒）", elapsed(now, firstWait));
             if (!modelActivityObserved) return new Progress("preparing_model", "正在准备模型请求", elapsed(now, lastActivityNanos.get()));
-            return new Progress("model_streaming", "正在接收模型回答或思考内容", elapsed(now, lastActivityNanos.get()));
+            String phase = callSeen ? "模型正在生成工具参数" : answerSeen ? "正在接收模型回答"
+                    : reasoningSeen ? "模型正在推理，尚未返回正文或工具调用" : "正在接收模型回答或思考内容";
+            return new Progress("model_streaming", phase, elapsed(now, requestStarted == 0 ? lastActivityNanos.get() : requestStarted),
+                    callSeen ? "tool" : answerSeen ? "answer" : reasoningSeen ? "reasoning" : "stream");
         }
 
         private static long elapsed(long now, long started) { return Math.max(0L, (now - started) / 1_000_000_000L); }
@@ -274,24 +309,33 @@ public final class StreamingActivityTracker {
         }
 
         public void markDecodedResponse() {
+            recordResponse(false);
+        }
+
+        private void recordResponse(boolean toolCall) {
             if (!cancelled.get()) {
+                lastActivityNanos.set(System.nanoTime());
+                lastArgumentHeartbeatNanos = 0L;
+                generatingArguments = toolCall;
                 modelActivityObserved = true;
                 firstResponseStartedNanos = 0L;
-                lastActivityNanos.set(System.nanoTime());
             }
         }
 
         /** Called once at each HTTP model exchange, including a recursive tool follow-up. */
         public void beginModelRequest() {
             checkActive();
+            endToolArguments();
             modelActivityObserved = false;
-            firstResponseStartedNanos = System.nanoTime();
+            reasoningSeen = answerSeen = callSeen = false;
+            requestStarted = firstResponseStartedNanos = System.nanoTime();
         }
 
-        private void configureWaits(Duration firstResponse, Duration tool) {
+        private void configureWaits(Duration firstResponse, Duration tool, Duration arguments) {
             // A typo must not turn a quiet provider or a hung tool into an unlimited wait.
             firstResponseTimeout = positive(firstResponse, Duration.ofMinutes(5));
             toolTimeout = positive(tool, Duration.ofMinutes(5));
+            toolArgumentTimeout = positive(arguments, Duration.ofMinutes(5));
         }
 
         private static Duration positive(Duration duration, Duration fallback) {
@@ -306,11 +350,12 @@ public final class StreamingActivityTracker {
             var output = response.chatResponse().getResult().getOutput();
             String text = output.getText();
             if ((text != null && !text.isEmpty()) || output.hasToolCalls()) {
-                markDecodedResponse();
+                recordResponse(output.hasToolCalls());
             }
         }
 
         public void markReasoning() {
+            reasoningSeen = true;
             markDecodedResponse();
         }
 
@@ -396,9 +441,18 @@ public final class StreamingActivityTracker {
                         + " 秒内未返回正文、思考或工具调用，已停止等待。可稍后重试或更换模型。"
                         : "";
             }
-            return now - lastActivityNanos.get() >= idleTimeout.toNanos()
-                    ? "模型响应已连续 " + idleTimeout.toSeconds()
-                    + " 秒没有新内容，已停止等待。可稍后重试或更换模型。" : "";
+            long silent = now - lastActivityNanos.get();
+            if (silent < idleTimeout.toNanos()) return "";
+            // Two limits must both hold. Lost heartbeats restore the ordinary idle window;
+            // even continuous heartbeats cannot extend the gap from the last real delta forever.
+            long heartbeat = lastArgumentHeartbeatNanos;
+            if (generatingArguments && heartbeat != 0L && now - heartbeat < idleTimeout.toNanos()
+                    && toolArgumentTimeout.compareTo(idleTimeout) > 0) {
+                if (silent < toolArgumentTimeout.toNanos()) return "";
+                return "工具参数已连续 " + toolArgumentTimeout.toSeconds() + " 秒没有新内容，仅收到模型服务心跳，已停止等待。";
+            }
+            return "模型响应已连续 " + idleTimeout.toSeconds()
+                    + " 秒没有新内容，已停止等待。可稍后重试或更换模型。";
         }
     }
 }

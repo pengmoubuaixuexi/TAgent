@@ -464,9 +464,17 @@ public class ReasoningContentFilter implements ExchangeFilterFunction {
                                  java.util.concurrent.atomic.AtomicBoolean finished,
                                  StreamingActivityTracker.Activity streamingActivity) {
         for (String line : event.split("\n")) {
+            // Provider SSE comments (e.g. ": PROCESSING" or ": ping") indicate connectivity only.
+            if (line.startsWith(":")) {
+                if (streamingActivity != null) streamingActivity.markProviderHeartbeat();
+                continue;
+            }
             if (!line.startsWith("data:")) continue;
             String json = line.substring(5).trim();
-            if ("[DONE]".equals(json)) finished.set(true);
+            if ("[DONE]".equals(json)) {
+                finished.set(true);
+                if (streamingActivity != null) streamingActivity.endToolArguments();
+            }
             if (json.isEmpty() || "[DONE]".equals(json)) continue;
             try {
                 Map<String, Object> chunk = OBJECT_MAPPER.readValue(json, MAP_TYPE);
@@ -479,18 +487,18 @@ public class ReasoningContentFilter implements ExchangeFilterFunction {
                 if (!(first instanceof Map<?, ?> choice)) continue;
                 Object delta = choice.get("delta");
                 if (delta instanceof Map<?, ?> d) {
-                    if (streamingActivity != null &&
-                            ((d.get("content") instanceof String text && !text.isEmpty())
-                                    || (d.get("tool_calls") instanceof List<?> calls && !calls.isEmpty()))) {
-                        // Internal tool-call frames never reach ChatClientResponse: Spring AI
-                        // consumes them to execute tools before emitting the final answer.
-                        streamingActivity.markDecodedResponse();
-                    }
                     Object rc = d.get("reasoning_content");
                     if (rc instanceof String s && !s.isEmpty()) {
                         reasoningBuffer.append(s);
                         if (streamingActivity != null) streamingActivity.markReasoning();
                     }
+                    // Spring AI consumes internal tool deltas before emitting ChatClientResponse.
+                    // Empty indices and metadata must not count as real argument progress.
+                    boolean content = d.get("content") instanceof String text && !text.isEmpty();
+                    boolean toolDelta = d.get("tool_calls") instanceof List<?> parts
+                            && parts.stream().anyMatch(ReasoningContentFilter::hasToolDelta);
+                    if (streamingActivity != null && (content || toolDelta))
+                        streamingActivity.markModelOutput(content, toolDelta);
                     if (d.get("tool_calls") instanceof List<?> calls) {
                         for (Object value : calls) {
                             if (!(value instanceof Map<?, ?> call)) continue;
@@ -515,11 +523,20 @@ public class ReasoningContentFilter implements ExchangeFilterFunction {
                         toolCallIds.values().forEach(id -> byToolCall.put(id, captured));
                     }
                 }
+                if (streamingActivity != null && choice.get("finish_reason") != null) streamingActivity.endToolArguments();
             } catch (ModelStreamException failure) {
                 throw failure;
             } catch (Exception ignored) {
             }
         }
+    }
+
+    private static boolean hasToolDelta(Object part) {
+        if (!(part instanceof Map<?, ?> call)) return false;
+        if (call.get("id") instanceof String id && !id.isBlank()) return true;
+        return call.get("function") instanceof Map<?, ?> function
+                && (function.get("name") instanceof String name && !name.isBlank()
+                || function.get("arguments") instanceof String args && !args.isEmpty());
     }
 
     /** Providers may send a fragmented, repeated or cumulative tool name. Bound retained metadata. */

@@ -20,6 +20,11 @@ public interface RunSnapshotService {
 
     Optional<RunSnapshot> find(String runId);
 
+    /** Polling must not materialize the event timeline and tool evidence. */
+    default Optional<String> findStatus(String runId) {
+        return find(runId).map(RunSnapshot::getStatus);
+    }
+
     List<RunSnapshot> listRecent(String sessionId, int limit);
 
     /**
@@ -28,6 +33,11 @@ public interface RunSnapshotService {
      */
     default List<RunSnapshot> listRecentByUser(String userId, int limit) {
         return List.of();
+    }
+
+    default void recordStepWithOutputs(String runId, String stepId, String title, String type, Integer stepNo,
+                                       String content, String status, List<FlowOutputRef> outputs) {
+        recordStep(runId, stepId, title, type, stepNo, content, status);
     }
 
     void recordStep(String runId,

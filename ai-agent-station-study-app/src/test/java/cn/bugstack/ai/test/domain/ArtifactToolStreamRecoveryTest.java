@@ -101,10 +101,52 @@ public class ArtifactToolStreamRecoveryTest {
         assertEquals("invalid JSON must never be sent back to the provider", "{}", call.get().function().arguments());
     }
 
+    @Test public void flowReceiptsAndReadCapabilitySurviveChatClientAndRecursiveStream() throws Exception {
+        var fixture = new Fixture();
+        var source = new cn.bugstack.ai.domain.agent.service.execute.common.FlowStepOutputs("owner","run-stream");
+        var target = new cn.bugstack.ai.domain.agent.service.execute.common.FlowStepOutputs("owner","run-stream");
+        when(fixture.service.create(eq("save"),eq(CODE),anyMap())).thenReturn(
+                "{\"ok\":true,\"format\":\"CODE\",\"artifactId\":\"saved-code\",\"revision\":4,\"filename\":\"trip.py\",\"language\":\"python\"}");
+        when(fixture.service.readOutput("owner","saved-code",4)).thenReturn("print('Beijing')");
+        var query = new java.util.concurrent.atomic.AtomicReference<String>();
+        when(fixture.api.chatCompletionStream(any(ChatCompletionRequest.class),any())).thenAnswer(invocation -> {
+            ChatCompletionRequest sent = invocation.getArgument(0);
+            fixture.requests.add(sent);
+            return switch (fixture.requests.size()) {
+                case 1 -> toolChunk("save",CODE);
+                case 2 -> textChunk("code saved");
+                case 3 -> toolChunk("read",query.get(),"inspect_step_output");
+                case 4 -> textChunk("read version four");
+                default -> Flux.error(new AssertionError("Unexpected model round"));
+            };
+        });
+        var client = org.springframework.ai.chat.client.ChatClient.create(fixture.model);
+        var activity = cn.bugstack.ai.domain.agent.service.execute.common.StreamingActivityTracker.start("step");
+        java.util.function.Function<cn.bugstack.ai.domain.agent.service.execute.common.FlowStepOutputs,String> invoke =
+                view -> client.prompt().user("task").options(OpenAiChatOptions.builder().build())
+                        .toolContext(Map.of(cn.bugstack.ai.domain.agent.service.execute.common.FlowStepOutputs.KEY,view))
+                        .toolContext(Map.of("userId","owner","agent.run_id","run-stream","sessionId","session",
+                                ToolCapabilities.TOOL_CONTEXT_KEY,ToolCapabilityProfile.ARTIFACT_ONLY.name()))
+                        .toolContext(Map.of(cn.bugstack.ai.domain.agent.service.execute.common.StreamingActivityTracker.CONTEXT_KEY,activity))
+                        .stream().content().collectList().map(t -> String.join("",t)).block(Duration.ofSeconds(10));
+        assertEquals("code saved",invoke.apply(source));
+        String rendered = target.render(1,"summary",source.finish("saved"),2000);
+        String key = new com.fasterxml.jackson.databind.ObjectMapper().readTree(rendered.split("\n")[1]).path("outputId").asText();
+        query.set("{\"outputId\":\""+key+"\"}");
+        assertEquals("read version four",invoke.apply(target));
+        assertTrue(fixture.requests.get(2).tools().stream().anyMatch(t->"inspect_step_output".equals(t.getFunction().getName())));
+        assertTrue(fixture.requests.get(3).messages().stream().anyMatch(m->m.role()==Role.TOOL && m.content().contains("Beijing")));
+        assertEquals("STAGE",activity.toolDecision().get("run_python"));
+    }
+
     private static Flux<ChatCompletionChunk> toolChunk(String id, String arguments) {
+        return toolChunk(id, arguments, "create_artifact");
+    }
+
+    private static Flux<ChatCompletionChunk> toolChunk(String id, String arguments, String tool) {
         // OpenAiApi merges raw SSE tool argument deltas before returning its tool-call chunk.
         var message = new ChatCompletionMessage("", Role.ASSISTANT, null, null,
-                List.of(new ToolCall(0, id, "function", new ChatCompletionFunction("create_artifact", arguments))),
+                List.of(new ToolCall(0, id, "function", new ChatCompletionFunction(tool, arguments))),
                 null, null, null, null);
         return Flux.just(new ChatCompletionChunk("completion-"+id,
                 List.of(new ChunkChoice(ChatCompletionFinishReason.TOOL_CALLS, 0, message, null)),

@@ -252,7 +252,7 @@ public final class ModelRequestGuard {
                     budget.runId(), budget.ownerUserId(), step, usageContext == null ? null : usageContext.apiId(), purpose,
                     started, System.currentTimeMillis() - started, request, status, reply,
                     ok ? cn.bugstack.ai.domain.agent.service.trace.RunTrace.OUTCOME_OK : cn.bugstack.ai.domain.agent.service.trace.RunTrace.OUTCOME_ERROR,
-                    error));
+                    error, activity == null ? Map.of() : activity.toolDecision(), Map.of()));
         } catch (Exception ignored) {
             // The trace never changes the outcome of a model request.
         }

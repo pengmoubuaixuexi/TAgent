@@ -37,6 +37,9 @@ public final class StreamingProgressEmitter {
             if (runId != null && !runId.isBlank()) payload.put("runId", runId);
             payload.put("phase", progress.phase());
             payload.put("message", message);
+            if ("model_streaming".equals(progress.phase())) {
+                payload.put("signal", progress.signal());
+            }
             payload.put("waitSeconds", Math.max(0L, progress.waitSeconds()));
             payload.put("timestamp", System.currentTimeMillis());
             try {

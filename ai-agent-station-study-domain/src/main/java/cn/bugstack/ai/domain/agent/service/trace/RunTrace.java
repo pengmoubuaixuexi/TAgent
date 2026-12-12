@@ -13,7 +13,15 @@ public final class RunTrace {
     /** One HTTP request to a chat model, as sent and as answered. */
     public record ModelExchange(String runId, String owner, String step, String apiId, String purpose,
                                 long startedAt, long durationMs, Map<String, Object> request, int httpStatus,
-                                ModelReply reply, String outcome, String error) { }
+                                ModelReply reply, String outcome, String error, Map<String,String> toolDecision,
+                                Map<String,Long> timings) {
+        public ModelExchange(String runId, String owner, String step, String apiId, String purpose, long startedAt,
+                             long durationMs, Map<String,Object> request, int httpStatus, ModelReply reply,
+                             String outcome, String error) {
+            this(runId, owner, step, apiId, purpose, startedAt, durationMs, request, httpStatus,
+                    reply, outcome, error, Map.of(), Map.of());
+        }
+    }
 
     /** The assistant message of a reply; a stream is reassembled before it is recorded. */
     public record ModelReply(String model, String content, String reasoning, List<Map<String, Object>> toolCalls,

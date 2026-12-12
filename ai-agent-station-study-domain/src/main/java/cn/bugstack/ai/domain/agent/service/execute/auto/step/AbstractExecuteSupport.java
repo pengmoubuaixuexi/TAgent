@@ -891,6 +891,9 @@ public abstract class AbstractExecuteSupport extends AbstractMultiThreadStrategy
     @org.springframework.beans.factory.annotation.Value("${agent.streaming.tool-timeout-seconds:300}")
     protected int streamingToolTimeoutSeconds = 300;
 
+    @org.springframework.beans.factory.annotation.Value("${agent.streaming.tool-argument-timeout-seconds:300}")
+    protected int streamingToolArgumentTimeoutSeconds = 300;
+
     /**
      * Token-Level Streaming：用 Spring AI stream() 返回 Flux<ChatClientResponse>，
      * 逐 token 发送 SSE event:token 事件，同时拼接完整响应返回。
@@ -958,7 +961,8 @@ public abstract class AbstractExecuteSupport extends AbstractMultiThreadStrategy
                         .doOnNext(__activity::markDecodedResponse);
                 cn.bugstack.ai.domain.agent.service.execute.common.StreamingActivityTracker
                         .timeoutOnInactivity(flux, __activity, Duration.ofSeconds(streamingIdleTimeoutSeconds),
-                                Duration.ofSeconds(streamingFirstResponseTimeoutSeconds), Duration.ofSeconds(streamingToolTimeoutSeconds))
+                                Duration.ofSeconds(streamingFirstResponseTimeoutSeconds), Duration.ofSeconds(streamingToolTimeoutSeconds),
+                                Duration.ofSeconds(streamingToolArgumentTimeoutSeconds))
                 .map(cr -> {
                     if (cr.chatResponse() != null) lastResponse[0] = cr.chatResponse();
                     // 2026-05-07 修：getText() 在 tool_use / metadata-only 末帧会返回 null，

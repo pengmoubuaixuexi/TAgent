@@ -174,7 +174,11 @@ public class RunEventPublisher {
             if (budget != null) {
                 String sessionId = sessionRunIds.entrySet().stream().filter(e -> runId.equals(e.getValue()))
                         .map(Map.Entry::getKey).findFirst().orElse(null);
-                if (sessionId != null) publish(runId, sessionId, "run_budget", budget.snapshot());
+                if (sessionId != null) {
+                    Map<String,Object> summary = new java.util.LinkedHashMap<>(budget.snapshot());
+                    summary.put("delivery", budget.delivery().snapshot());
+                    publish(runId, sessionId, "run_budget", summary);
+                }
             }
         } catch (RuntimeException error) {
             log.warn("[RunEvent] terminal diagnostics unavailable runId={}", runId);

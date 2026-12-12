@@ -1,5 +1,6 @@
 package cn.bugstack.ai.trigger.background;
 
+import cn.bugstack.ai.domain.agent.adapter.repository.IRunHistoryRepository;
 import cn.bugstack.ai.domain.agent.model.entity.ExecuteCommandEntity;
 import cn.bugstack.ai.domain.agent.service.IAgentDispatchService;
 import cn.bugstack.ai.domain.agent.service.dispatch.RunDispatchConflictException;
@@ -26,7 +27,6 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -43,6 +43,9 @@ public class BackgroundTaskScheduler {
 
     @Autowired(required = false)
     private RunSnapshotService runSnapshotService;
+
+    @Autowired(required = false)
+    private IRunHistoryRepository runHistory;
 
     @Autowired(required = false)
     private NotificationService notificationService;
@@ -237,23 +240,34 @@ public class BackgroundTaskScheduler {
                 continue;
             }
 
-            String executionStatus = starting ? "FAILED" : "COMPLETED";
-            String error = starting
-                    ? "Run dispatch did not become active before the startup grace period elapsed"
-                    : null;
-            if (runSnapshotService != null && runId != null) {
-                Optional<RunSnapshot> snapshot = runSnapshotService.find(runId);
-                if (snapshot.isPresent()) {
-                    String runStatus = snapshot.get().getStatus();
-                    error = snapshot.get().getLastError();
-                    if (RunSnapshotService.STATUS_COMPLETED.equals(runStatus)) executionStatus = "COMPLETED";
-                    else if (RunSnapshotService.STATUS_FAILED.equals(runStatus)) executionStatus = "FAILED";
-                    else if (RunSnapshotService.STATUS_CANCELLED.equals(runStatus)) executionStatus = "CANCELLED";
-                    else if (RunSnapshotService.STATUS_RUNNING.equals(runStatus)) {
-                        executionStatus = "FAILED";
-                        error = "服务重启或执行上下文丢失，原 run 未能继续";
+            RunSnapshot snapshot = runSnapshotService == null ? null : runSnapshotService.find(runId).orElse(null);
+            String status = snapshot == null ? null : snapshot.getStatus();
+            String error = snapshot == null ? null : snapshot.getLastError();
+            // A missing local worker is not evidence of success. Consult durable, owner-scoped history
+            // when the Redis view is absent or still running (including other app instances).
+            if (status == null || "RUNNING".equals(status) || "BLOCKED".equals(status)) {
+                if (runHistory != null && task.getUserId() != null) {
+                    try {
+                        var history = runHistory.findOwned(task.getUserId(), runId);
+                        if (history.isPresent()) {
+                            status = (String) history.get().get("status");
+                            error = (String) history.get().get("error");
+                            if ("RUNNING".equals(status) || "BLOCKED".equals(status)) continue;
+                        }
+                    } catch (RuntimeException unavailable) {
+                        log.warn("[BackgroundTask] retry history lookup runId={}", runId, unavailable);
+                        continue;
                     }
                 }
+                if (status == null && execution.getStartedAt() != null
+                        && execution.getStartedAt().plusSeconds(Math.max(1L, startingGraceSeconds)).isAfter(now)) continue;
+            }
+            String executionStatus = switch (status == null ? "" : status) {
+                case "COMPLETED", "FAILED", "CANCELLED" -> status;
+                default -> "FAILED";
+            };
+            if ("FAILED".equals(executionStatus) && (error == null || error.isBlank())) {
+                error = "未确认后台运行成功，请核对运行历史及外部操作结果";
             }
             dao.updateExecution(runId, executionStatus, LocalDateTime.now(), error);
             finishTask(task, runId, executionStatus, error);

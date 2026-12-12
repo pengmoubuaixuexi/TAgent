@@ -63,6 +63,7 @@ public class TraceRecorder {
         final AtomicInteger seq = new AtomicInteger();
         final Deque<Request> recent = new ArrayDeque<>();
         final Map<String, Integer> toolParents = new LinkedHashMap<>();
+        final Map<String, String> previousToolResults = new LinkedHashMap<>();
         final Set<String> blobs = new HashSet<>();
         volatile long touched = System.currentTimeMillis();
 
@@ -132,10 +133,16 @@ public class TraceRecorder {
                     names.add(node.path("function").path("name").asText(node.path("name").asText("")));
                 }
             }
+            if (exchange.toolDecision() != null && !exchange.toolDecision().isEmpty())
+                payload.set("toolDecision", JSON.valueToTree(exchange.toolDecision()));
+            if (exchange.timings() != null && !exchange.timings().isEmpty())
+                payload.set("timings", JSON.valueToTree(exchange.timings()));
             RunTrace.ModelReply reply = exchange.reply();
             String model = String.valueOf(exchange.request().getOrDefault("model", ""));
             if (reply != null) {
                 ObjectNode out = payload.putObject("reply");
+                out.put("reasoningChars", reply.reasoning() == null ? 0 : reply.reasoning().length());
+                out.put("contentChars", reply.content() == null ? 0 : reply.content().length());
                 if (reply.model() != null) out.put("model", reply.model());
                 putText(state, exchange.runId(), out, "content", reply.content(), blobs);
                 putText(state, exchange.runId(), out, "reasoning", reply.reasoning(), blobs);
@@ -175,6 +182,17 @@ public class TraceRecorder {
             ObjectNode payload = JSON.createObjectNode();
             if (exchange.callId() != null) payload.put("callId", exchange.callId());
             payload.put("source", exchange.source());
+            // Hash only in memory. Compare identical inputs within a step, without assuming semantic equivalence.
+            if (exchange.arguments() != null && exchange.result() != null) {
+                String key = hash(step(exchange.step()) + "\n" + exchange.name() + "\n" + exchange.arguments());
+                String digest = hash(exchange.result());
+                synchronized (state) {
+                    String previous = state.previousToolResults.put(key, digest);
+                    if (previous != null) payload.put("repeat", previous.equals(digest) ? "SAME_RESULT" : "CHANGED_RESULT");
+                    if (state.previousToolResults.size() > MAX_TOOL_PARENTS)
+                        state.previousToolResults.remove(state.previousToolResults.keySet().iterator().next());
+                }
+            }
             if (exchange.stepLabel() != null) payload.put("stepLabel", exchange.stepLabel());
             putText(state, exchange.runId(), payload, "arguments", exchange.arguments(), blobs);
             putText(state, exchange.runId(), payload, "result", exchange.result(), blobs);

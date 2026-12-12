@@ -64,6 +64,14 @@ public final class ModelReplies {
         private boolean sse;
         private boolean done;
         private int trailing;
+        private long firstReasoning, firstContent, firstTool;
+        public synchronized Map<String,Long> timings(long started) {
+            Map<String,Long> marks = new LinkedHashMap<>();
+            if (firstReasoning > 0) marks.put("firstReasoningMs", Math.max(0, firstReasoning - started));
+            if (firstContent > 0) marks.put("firstContentMs", Math.max(0, firstContent - started));
+            if (firstTool > 0) marks.put("firstToolMs", Math.max(0, firstTool - started));
+            return marks;
+        }
 
         public synchronized void accept(byte[] bytes) {
             for (byte value : bytes) {
@@ -135,11 +143,18 @@ public final class ModelReplies {
                             || !(choices.get(0) instanceof Map<?, ?> choice)) continue;
                     if (choice.get("finish_reason") instanceof String reason && !reason.isBlank()) finishReason = reason;
                     if (!(choice.get("delta") instanceof Map<?, ?> delta)) continue;
-                    if (delta.get("content") instanceof String text) content.append(text);
-                    if (delta.get("reasoning_content") instanceof String text) reasoning.append(text);
+                    if (delta.get("content") instanceof String text && !text.isEmpty()) {
+                        if (firstContent == 0) firstContent = System.currentTimeMillis();
+                        content.append(text);
+                    }
+                    if (delta.get("reasoning_content") instanceof String text && !text.isEmpty()) {
+                        if (firstReasoning == 0) firstReasoning = System.currentTimeMillis();
+                        reasoning.append(text);
+                    }
                     if (delta.get("tool_calls") instanceof List<?> parts) {
                         for (Object value : parts) {
                             if (!(value instanceof Map<?, ?> part)) continue;
+                            if (firstTool == 0) firstTool = System.currentTimeMillis();
                             int index = part.get("index") instanceof Number n ? n.intValue() : 0;
                             Map<String, Object> call = calls.computeIfAbsent(index, i -> new LinkedHashMap<>());
                             if (part.get("id") instanceof String id && !id.isBlank() && !call.containsKey("id")) call.put("id", id);

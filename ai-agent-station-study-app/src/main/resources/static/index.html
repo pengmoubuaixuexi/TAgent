@@ -2414,13 +2414,15 @@ function updateStepProgress(stepBuffers, payload) {
     artifact_saving: '正在保存产物', artifact_fallback: '文件未保存，正在保留回答'
   };
   if (typeof payload.phase !== 'string' || !Object.prototype.hasOwnProperty.call(labels, payload.phase)) return false;
-  const label = labels[payload.phase];
+  const modelSignals = {reasoning: '正在推理，尚无正文或工具调用', tool: '正在生成工具参数', answer: '正在生成回答'};
+  const label = payload.phase === 'model_streaming' && Object.prototype.hasOwnProperty.call(modelSignals,payload.signal)
+    ? modelSignals[payload.signal] : labels[payload.phase];
   const timestamp = Number(payload.timestamp);
   if (Number.isFinite(timestamp) && Number.isFinite(entry.progressTimestamp) && timestamp < entry.progressTimestamp) return false;
   const status = entry.card.querySelector('.step-status');
   if (!status) return false;
   const seconds = Math.max(0, Math.floor(Number(payload.waitSeconds) || 0));
-  status.textContent = label + (seconds >= 5 && Number.isFinite(seconds) ? ` · 已等待 ${seconds} 秒` : '');
+  status.textContent = label + (seconds >= 5 && Number.isFinite(seconds) ? ` · ${payload.phase === 'model_streaming' && payload.signal ? '本轮已用' : '已等待'} ${seconds} 秒` : '');
   if (Number.isFinite(timestamp)) entry.progressTimestamp = timestamp;
   return true;
 }
@@ -4293,7 +4295,7 @@ async function sendMessage() {
   }
 }
 
-// 限定前端状态更新所属于的当前运行；后端干预接口仍只使用 sessionId。
+// 限定前端状态更新所属于的当前运行；服务端也校验 runId。
 let pendingIntervention = null;
 function isCurrentIntervention(context) {
   return state.sending && state.sessionId === context.sessionId
@@ -4434,7 +4436,7 @@ async function steer() {
   setInterventionStatus('正在提交引导…');
   showAnswerNow(true);
   try {
-    await postIntervention('/steer', {sessionId: context.sessionId, idea});
+    await postIntervention('/steer', {sessionId: context.sessionId, runId: context.runId, idea});
     if (!isCurrentIntervention(context)) return;
     // 请求期间用户可能继续编辑，不能清掉新内容。
     if (box && box.value === original) { box.value = ''; box.style.height = ''; }
@@ -4457,7 +4459,7 @@ async function answerNow() {
   setInterventionStatus('正在提交立即回答请求…');
   showAnswerNow(true);
   try {
-    await postIntervention('/answer_now', {sessionId: context.sessionId});
+    await postIntervention('/answer_now', {sessionId: context.sessionId, runId: context.runId});
     if (isCurrentIntervention(context)) setInterventionStatus('立即回答请求已提交，请留意后续执行结果。');
   } catch (e) {
     if (isCurrentIntervention(context)) {

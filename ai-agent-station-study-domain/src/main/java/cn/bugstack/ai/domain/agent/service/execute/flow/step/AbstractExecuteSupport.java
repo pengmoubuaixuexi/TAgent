@@ -546,7 +546,14 @@ public abstract class AbstractExecuteSupport extends AbstractMultiThreadStrategy
         if (runId == null || runId.isBlank()) {
             runId = firstNonBlank(MDC.get("runId"), MDC.get("agent.run_id"));
         }
-        runSnapshotService.recordStep(runId, stepId, title, type, stepNo, content, status);
+        java.util.List<cn.bugstack.ai.domain.agent.service.execute.snapshot.FlowOutputRef> refs =
+                stepNo != null && ("flow_step4_execute_step_" + stepNo).equals(stepId)
+                        && "COMPLETED".equals(status) ? dynamicContext.getValue("step" + stepNo + "Outputs") : null;
+        if (refs == null || refs.isEmpty()) {
+            runSnapshotService.recordStep(runId, stepId, title, type, stepNo, content, status);
+        } else {
+            runSnapshotService.recordStepWithOutputs(runId, stepId, title, type, stepNo, content, status, refs);
+        }
     }
 
     protected String safeStepId(String value) {
@@ -916,6 +923,9 @@ public abstract class AbstractExecuteSupport extends AbstractMultiThreadStrategy
     @org.springframework.beans.factory.annotation.Value("${agent.streaming.tool-timeout-seconds:300}")
     protected int streamingToolTimeoutSeconds = 300;
 
+    @org.springframework.beans.factory.annotation.Value("${agent.streaming.tool-argument-timeout-seconds:300}")
+    protected int streamingToolArgumentTimeoutSeconds = 300;
+
     /**
      * Token-Level Streaming：逐 token 发送 SSE event:token 事件，同时拼接完整响应返回。
      * <p>
@@ -985,7 +995,8 @@ public abstract class AbstractExecuteSupport extends AbstractMultiThreadStrategy
                         .doOnNext(__activity::markDecodedResponse);
                 cn.bugstack.ai.domain.agent.service.execute.common.StreamingActivityTracker
                         .timeoutOnInactivity(flux, __activity, Duration.ofSeconds(streamingIdleTimeoutSeconds),
-                                Duration.ofSeconds(streamingFirstResponseTimeoutSeconds), Duration.ofSeconds(streamingToolTimeoutSeconds))
+                                Duration.ofSeconds(streamingFirstResponseTimeoutSeconds), Duration.ofSeconds(streamingToolTimeoutSeconds),
+                                Duration.ofSeconds(streamingToolArgumentTimeoutSeconds))
                 .map(cr -> {
                     if (cr.chatResponse() != null) lastResponse[0] = cr.chatResponse();
                     // 2026-05-07 修：getText() 在 tool_use / metadata-only 末帧会返回 null，

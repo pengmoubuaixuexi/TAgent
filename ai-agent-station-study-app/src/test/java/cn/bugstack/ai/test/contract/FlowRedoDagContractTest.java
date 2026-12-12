@@ -150,6 +150,12 @@ public class FlowRedoDagContractTest {
                         step(6, 3, "flow_step4_execute_step_3", "side-3"),
                         step(7, 4, "flow_step4_execute_step_4", "old-4")))
                 .build();
+        var saved = new cn.bugstack.ai.domain.agent.service.execute.snapshot.FlowOutputRef(
+                "CODE","a.py","a",2,"python",null,null);
+        var ephemeral = new cn.bugstack.ai.domain.agent.service.execute.snapshot.FlowOutputRef(
+                "EVIDENCE","search",null,0,null,"tool:old","old");
+        source.getSteps().get(2).setOutputs(List.of(saved,ephemeral));
+        source.getSteps().get(0).setOutputs(List.of(saved));
         when(snapshots.find("source-run")).thenReturn(Optional.of(source));
         RootNode node = new RootNode();
         ReflectionTestUtils.setField(node, "runSnapshotService", snapshots);
@@ -160,6 +166,8 @@ public class FlowRedoDagContractTest {
         ReflectionTestUtils.invokeMethod(node, "seedRedoInheritedStepResults", context, request, 1);
 
         assertEquals("side-3", context.getValue("step3Result"));
+        assertEquals(List.of(saved),context.getValue("step3Outputs"));
+        assertNull(context.getValue("step1Outputs"));
         assertNull(context.getValue("step1Result"));
         assertNull(context.getValue("step2Result"));
         assertNull(context.getValue("step4Result"));

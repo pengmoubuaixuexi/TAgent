@@ -182,8 +182,8 @@ public class AgentDispatchDispatchService implements IAgentDispatchService {
                 publishFailure(__runId, __needSid, failure);
             } finally {
                 if (preparationProgress != null) preparationProgress.close(__runId);
-                cancelledRuns.remove(__runId);
                 activeRunBySession.remove(__needSid, __runId);
+                cancelledRuns.remove(__runId);
                 runEventPublisher.finishRun(__runId);
             }
         }
@@ -324,8 +324,8 @@ public class AgentDispatchDispatchService implements IAgentDispatchService {
                             mcpToolCatalogService.cleanupRun(__runId);
                         }
                     } finally {
-                        cancelledRuns.remove(__runId);
                         activeRunBySession.remove(__needSid, __runId);
+                        cancelledRuns.remove(__runId);
                         runEventPublisher.finishRun(__runId);
                         // A plan waiting for review keeps its sandbox files for the resumed phase.
                         if (sandboxService != null && !reviewPaused) sandboxService.releaseRun(__runId);
@@ -383,62 +383,59 @@ public class AgentDispatchDispatchService implements IAgentDispatchService {
         catch(RuntimeException e){log.warn("[RunHistory] status update unavailable runId={} status={}",run,status);}
     }
 
-    /** 立即回答：广播给所有策略；持有该 session 的策略生效，其余 no-op（activeContexts 查不到）。 */
     @Override
     public void finalizeExecute(String sessionId) {
-        if (sessionId == null || sessionId.isBlank()) return;
-        for (IExecuteStrategy s : executeStrategyMap.values()) {
-            try {
-                s.finalizeExecute(sessionId);
-            } catch (Exception e) {
-                log.debug("[Dispatch] finalizeExecute on {} failed: {}", s.getClass().getSimpleName(), e.getMessage());
-            }
-        }
+        finalizeExecute(sessionId, currentRun(sessionId));
     }
 
-    /** 引导回复：广播新想法给所有策略。 */
+    @Override
+    public boolean finalizeExecute(String sessionId, String runId) {
+        return control(sessionId, runId, IExecuteStrategy.Control.FINALIZE, null);
+    }
+
     @Override
     public void steerExecute(String sessionId, String idea) {
-        if (sessionId == null || sessionId.isBlank()) return;
-        for (IExecuteStrategy s : executeStrategyMap.values()) {
-            try {
-                s.steerExecute(sessionId, idea);
-            } catch (Exception e) {
-                log.debug("[Dispatch] steerExecute on {} failed: {}", s.getClass().getSimpleName(), e.getMessage());
-            }
-        }
+        steerExecute(sessionId, currentRun(sessionId), idea);
     }
 
-    /** 取消：广播给所有策略；持有该 session 的策略中止剩余执行并截断在飞流式调用，其余 no-op。 */
+    @Override
+    public boolean steerExecute(String sessionId, String runId, String idea) {
+        return idea != null && !idea.isBlank() && control(sessionId, runId, IExecuteStrategy.Control.STEER, idea);
+    }
+
     @Override
     public void cancelExecute(String sessionId) {
-        if (sessionId == null || sessionId.isBlank()) return;
-        String runId = activeRunBySession.get(sessionId);
-        if (runId == null) runId = runEventPublisher.currentRunId(sessionId);
-        if (runId != null) cancelledRuns.add(runId);
-        var budget = cn.bugstack.ai.domain.agent.service.execute.common.RunBudgetRegistry.find(runId);
-        if (budget != null) budget.cancel();
-        for (IExecuteStrategy s : executeStrategyMap.values()) {
-            try {
-                s.cancelExecute(sessionId);
-            } catch (Exception e) {
-                log.debug("[Dispatch] cancelExecute on {} failed: {}", s.getClass().getSimpleName(), e.getMessage());
-            }
-        }
+        cancelExecute(sessionId, currentRun(sessionId));
+    }
+
+    private String currentRun(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) return null;
+        String current = activeRunBySession.get(sessionId);
+        // A confirmed Flow plan resumes directly, outside the initial dispatch worker.
+        return current != null ? current : runEventPublisher.currentRunId(sessionId);
     }
 
     @Override
     public boolean cancelExecute(String sessionId, String runId) {
-        if (sessionId == null || sessionId.isBlank() || runId == null || runId.isBlank()) return false;
-        String activeRunId = activeRunBySession.get(sessionId);
-        if (activeRunId == null) activeRunId = runEventPublisher.currentRunId(sessionId);
-        if (!runId.equals(activeRunId)) {
-            log.info("[Dispatch] ignore stale cancel sessionId={} requestedRunId={} activeRunId={}",
-                    sessionId, runId, activeRunId);
-            return false;
+        return control(sessionId, runId, IExecuteStrategy.Control.CANCEL, null);
+    }
+
+    private boolean control(String sessionId, String runId, IExecuteStrategy.Control action, String idea) {
+        if (runId == null || runId.isBlank() || !runId.equals(currentRun(sessionId))) return false;
+        boolean accepted = false;
+        if (action == IExecuteStrategy.Control.CANCEL) {
+            // Also cover queued work before the strategy has registered its context.
+            accepted = runId.equals(activeRunBySession.computeIfPresent(sessionId, (key, active) -> {
+                if (runId.equals(active)) cancelledRuns.add(runId);
+                return active;
+            }));
+            var budget = cn.bugstack.ai.domain.agent.service.execute.common.RunBudgetRegistry.find(runId);
+            if (budget != null) { budget.cancel(); accepted = true; }
         }
-        cancelExecute(sessionId);
-        return true;
+        for (IExecuteStrategy strategy : executeStrategyMap.values()) {
+            if (strategy.control(sessionId, runId, action, idea)) return true;
+        }
+        return accepted;
     }
 
     @Override

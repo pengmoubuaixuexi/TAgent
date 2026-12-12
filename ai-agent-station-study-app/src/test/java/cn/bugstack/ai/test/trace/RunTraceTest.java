@@ -86,6 +86,30 @@ public class RunTraceTest {
     }
 
     @Test
+    public void traceSeparatesRequestTimingFromToolExecutionAndDetectsExactRepeats() throws Exception {
+        var stream = new cn.bugstack.ai.domain.agent.service.trace.ModelReplies.Stream();
+        long start = System.currentTimeMillis();
+        for (String delta : List.of("{\"reasoning_content\":\"think\"}", "{\"content\":\"ok\"}",
+                "{\"tool_calls\":[{\"index\":0,\"id\":\"tool1\",\"function\":{\"name\":\"weather\"}}]}")) {
+            stream.accept(("data: {\"choices\":[{\"delta\":"+delta+"}]}\n\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        var marks = stream.timings(start);
+        assertTrue(marks.get("firstToolMs") >= marks.get("firstContentMs"));
+        assertTrue(marks.get("firstContentMs") >= marks.get("firstReasoningMs"));
+        recorder.model(new RunTrace.ModelExchange(run,"alice","step","a",null,start,50,Map.of("messages",List.of()),
+                200,stream.reply(),"OK",null,Map.of("run_python","NODE_DISABLED"),marks));
+        for (String result : List.of("a","a","b")) recorder.tool(new RunTrace.ToolExchange(run,"alice","step","Step",
+                "tool1","weather","{}",result,1,"success",null,start,10,"BUSINESS"));
+        assertEquals(4,store.drainNow());
+        var node = store.node(run,1);
+        assertEquals("NODE_DISABLED",node.path("toolDecision").path("run_python").asText());
+        assertFalse(node.path("request").has("toolDecision"));
+        assertEquals(5,node.path("reply").path("reasoningChars").asInt());
+        assertEquals("SAME_RESULT",store.node(run,3).path("repeat").asText());
+        assertEquals("CHANGED_RESULT",store.node(run,4).path("repeat").asText());
+    }
+
+    @Test
     public void toolLoopRequestsKeepOnlyNewMessagesAndAreRestoredCompletely() throws Exception {
         String systemPrompt = "你是旅行助手，回答前先查询实时信息。".repeat(60);
         Map<String, Object> system = message("system", systemPrompt), user = message("user", "北京今天天气怎么样？");

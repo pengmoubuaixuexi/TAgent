@@ -93,6 +93,8 @@ public class WorkspaceRunArtifactTest {
     @Test public void debugEvaluationAndMissingOwnedHistoryStayReadOnly()throws Exception {
         var debug=new HashMap<>(scope);debug.put("agent.debug_read_only",true);
         var eval=new HashMap<>(scope);eval.put("sessionId","eval-case-1");
+        assertTrue(json.readTree(tool.create("draft",body().toString(),eval)).path("evaluationCheck").asBoolean());
+        assertFalse(json.readTree(tool.create("draft","{}",eval)).path("evaluationCheck").asBoolean(true));
         for(Map<String,Object> blocked:List.of(debug,eval))assertFalse(json.readTree(tool.create("call-a",body().toString(),blocked)).path("ok").asBoolean());
         when(history.findOwned("alice",run)).thenReturn(Optional.empty());assertFalse(call("call-a",body()).path("ok").asBoolean());
         assertEquals(0,count());verifyNoInteractions(events);

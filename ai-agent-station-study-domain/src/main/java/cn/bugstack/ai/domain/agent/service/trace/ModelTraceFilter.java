@@ -66,7 +66,7 @@ public final class ModelTraceFilter implements ExchangeFilterFunction {
             if (parsed == null || !(parsed.get("messages") instanceof List<?>)) return next.exchange(forward);
             Recording recording = new Recording(budget.runId(), budget.ownerUserId(),
                     scoped != null ? scoped.callLabel() : mdcStep != null ? mdcStep : purpose != null ? purpose : mdcPurpose,
-                    purpose != null ? purpose : mdcPurpose, parsed);
+                    purpose != null ? purpose : mdcPurpose, parsed, scoped == null ? Map.of() : scoped.toolDecision());
             return next.exchange(forward)
                     .map(recording::tee)
                     .doOnError(recording::failed)
@@ -80,11 +80,14 @@ public final class ModelTraceFilter implements ExchangeFilterFunction {
         private final String step;
         private final String purpose;
         private final Map<String, Object> request;
+        private final Map<String,String> decision;
+        private Map<String,Long> timings = Map.of();
         private final long started = System.currentTimeMillis();
         private final AtomicBoolean responded = new AtomicBoolean();
         private final AtomicBoolean recorded = new AtomicBoolean();
 
-        Recording(String runId, String owner, String step, String purpose, Map<String, Object> request) {
+        Recording(String runId, String owner, String step, String purpose, Map<String, Object> request, Map<String,String> decision) {
+            this.decision = decision;
             this.runId = runId;
             this.owner = owner;
             this.step = step;
@@ -114,6 +117,7 @@ public final class ModelTraceFilter implements ExchangeFilterFunction {
 
         private void finished(int status, ModelReplies.Stream stream, Throwable error) {
             stream.finish();
+            timings = stream.timings(started);
             boolean ok = status >= 200 && status < 300;
             String outcome = error != null || !ok || stream.error() != null ? RunTrace.OUTCOME_ERROR
                     : stream.done() ? RunTrace.OUTCOME_OK : RunTrace.OUTCOME_CANCELLED;
@@ -132,7 +136,7 @@ public final class ModelTraceFilter implements ExchangeFilterFunction {
         private void record(int status, RunTrace.ModelReply reply, String outcome, String error) {
             if (!recorded.compareAndSet(false, true)) return;
             RunTrace.model(new RunTrace.ModelExchange(runId, owner, step, apiId, purpose, started,
-                    System.currentTimeMillis() - started, request, status, reply, outcome, error));
+                    System.currentTimeMillis() - started, request, status, reply, outcome, error, decision, timings));
         }
     }
 

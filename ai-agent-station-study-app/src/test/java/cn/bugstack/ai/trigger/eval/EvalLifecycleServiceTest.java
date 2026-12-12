@@ -286,6 +286,7 @@ public class EvalLifecycleServiceTest {
         JSONObject collision = new JSONObject((Map) backing);
         bad.setFlowPlanDependencies((Map) collision);
         RunSnapshotService snapshots = mock(RunSnapshotService.class);
+        when(snapshots.findStatus(any(String.class))).thenReturn(Optional.of(RunSnapshotService.STATUS_COMPLETED));
         when(snapshots.find(any(String.class))).thenReturn(Optional.of(bad), Optional.of(completedSnapshot()));
         EvalRunService service = diagnosticService(dao, snapshots, new EvalRuleEngine());
         try {
@@ -327,6 +328,7 @@ public class EvalLifecycleServiceTest {
         DataAccessResourceFailureException databaseFailure = new DataAccessResourceFailureException("database unavailable");
         doThrow(databaseFailure).when(dao).finishCaseResult(any());
         RunSnapshotService snapshots = mock(RunSnapshotService.class);
+        when(snapshots.findStatus(any(String.class))).thenReturn(Optional.of(RunSnapshotService.STATUS_COMPLETED));
         when(snapshots.find(any(String.class))).thenReturn(Optional.of(completedSnapshot()));
         EvalRunService service = diagnosticService(dao, snapshots, new EvalRuleEngine());
         try {
@@ -345,6 +347,7 @@ public class EvalLifecycleServiceTest {
     public void shouldPreserveCancellationWhenDiagnosticCaptureFails() {
         IAiEvalOpsDao dao = mock(IAiEvalOpsDao.class);
         RunSnapshotService snapshots = mock(RunSnapshotService.class);
+        when(snapshots.findStatus(any(String.class))).thenReturn(Optional.of(RunSnapshotService.STATUS_COMPLETED));
         when(snapshots.find(any(String.class))).thenReturn(Optional.of(completedSnapshot()));
         EvalRuleEngine rules = mock(EvalRuleEngine.class);
         EvalRunService service = diagnosticService(dao, snapshots, rules);

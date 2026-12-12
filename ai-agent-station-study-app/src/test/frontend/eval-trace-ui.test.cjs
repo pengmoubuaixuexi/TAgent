@@ -9,6 +9,7 @@ function screen(detail) {
     const nodes = new Map(), notices = [], downloads = [];
     const context = vm.createContext({
         state: {selectedRun: 'eval', currentJudge: {evalRunId: 'eval', judgeJobId: 'judge', results: [{resultId: 'r1'}]}},
+        TAgentDiagnostics: require('../../main/resources/static/run-diagnostics.js'),
         api: async () => detail,
         $: id => {
             if (!nodes.has(id)) nodes.set(id, {innerHTML: '', textContent: '', classList: {remove() {}}});

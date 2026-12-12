@@ -192,6 +192,26 @@ public class BackgroundTaskLifecycleTest {
     }
 
     @Test
+    public void missingSnapshotCannotReportSuccessAndHistoryCanConfirmCompletion() {
+        IAiBackgroundTaskDao dao = mock(IAiBackgroundTaskDao.class);
+        BackgroundTaskScheduler scheduler = new BackgroundTaskScheduler(dao, mock(BackgroundTaskService.class),
+                mock(IAgentDispatchService.class), mock(RunEventPublisher.class));
+        var history = mock(cn.bugstack.ai.domain.agent.adapter.repository.IRunHistoryRepository.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(scheduler, "runHistory", history);
+        org.springframework.test.util.ReflectionTestUtils.setField(scheduler, "runSnapshotService", mock(RunSnapshotService.class));
+        var task = AiBackgroundTask.builder().taskId("job").sessionId("s").userId("alice")
+                .status("RUNNING").runOnce(true).build();
+        when(dao.findByTaskId("job")).thenReturn(task);
+        when(dao.findInFlightExecutions(anyInt())).thenReturn(List.of(AiBackgroundTaskExecution.builder()
+                .taskId("job").runId("run").status("RUNNING").startedAt(LocalDateTime.now().minusMinutes(10)).build()));
+        scheduler.scan();
+        verify(dao).updateExecution(eq("run"), eq("FAILED"), any(), any());
+        when(history.findOwned("alice", "run")).thenReturn(java.util.Optional.of(Map.of("status", "COMPLETED")));
+        scheduler.scan();
+        verify(dao).updateExecution(eq("run"), eq("COMPLETED"), any(), any());
+    }
+
+    @Test
     public void successfulDispatchPromotesStartingExecutionToRunning() throws Exception {
         IAiBackgroundTaskDao dao = mock(IAiBackgroundTaskDao.class);
         BackgroundTaskCommandRouter router = mock(BackgroundTaskCommandRouter.class);

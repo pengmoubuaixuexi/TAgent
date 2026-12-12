@@ -1,5 +1,6 @@
 package cn.bugstack.ai.test.sandbox;
 
+import cn.bugstack.ai.domain.agent.service.execute.common.FlowStepOutputs;
 import cn.bugstack.ai.domain.agent.service.execute.common.RunBudgetRegistry;
 import cn.bugstack.ai.domain.agent.service.sandbox.ISandboxService;
 import cn.bugstack.ai.infrastructure.adapter.repository.attachment.ChatFileService;
@@ -116,6 +117,79 @@ public class SandboxServiceTest {
         scope.put("sessionId", "s1");
         scope.put("agent.run_id", run);
         return scope;
+    }
+
+    @Test
+    public void evalCanCheckAFileButCannotPublishOrPersistIt() throws Exception {
+        var ctx = scope();
+        ctx.put("sessionId", "eval-test");
+        var result = json.readTree(service.run("test","{\"code\":\"print(1)\"}",ctx,null));
+        assertTrue(result.path("files").get(0).path("evaluationCheck").asBoolean());
+        assertFalse(result.path("files").get(0).path("saved").asBoolean());
+        verifyNoInteractions(outcomes,artifacts);
+    }
+
+    @Test
+    public void rejectedRefsSuggestOnlyMatchingCurrentInputsAndTheCallerMustRetry() throws Exception {
+        var view = new FlowStepOutputs("alice", run);
+        var context = scope();
+        context.put(FlowStepOutputs.KEY,view);
+        view.rememberSaved("create_artifact","{\"ok\":true,\"format\":\"MARKDOWN\",\"artifactId\":\"notes-id\",\"title\":\"notes\",\"revision\":2}");
+        view.rememberSaved("create_artifact","{\"ok\":true,\"format\":\"CODE\",\"artifactId\":\"lib-id\",\"language\":\"py\",\"revision\":3}");
+        view.rememberSaved("create_artifact","{\"ok\":true,\"format\":\"CODE\",\"artifactId\":\"js-id\",\"language\":\"javascript\",\"revision\":1}");
+        var refs = view.finish("");
+        String[] lines = view.render(3,"text",refs,1800).split("\n");
+        String doc = json.readTree(lines[1]).path("outputId").asText();
+        String python = json.readTree(lines[2]).path("outputId").asText();
+        String badCode = service.run("c","{\"codeRef\":\"old\"}",context,null);
+        var candidates = json.readTree(badCode).path("availableOutputs");
+        assertEquals(1,candidates.size());
+        assertEquals(python,candidates.get(0).path("outputId").asText());
+        String badFile = service.run("c","{\"code\":\"print(1)\",\"inputRefs\":[\"old\"]}",context,null);
+        assertTrue(badFile.contains(doc));
+        assertFalse(badFile.contains("notes-id"));
+        assertEquals(3,json.readTree(badFile).path("availableOutputs").size());
+        assertTrue(submissions.isEmpty());
+        verifyNoInteractions(outcomes);
+        var next = new FlowStepOutputs("alice",run);
+        context.put(FlowStepOutputs.KEY,next);
+        next.render(3,"text",List.of(refs.get(0)),1800);
+        String denied = service.run("c",json.writeValueAsString(Map.of("codeRef",python)),context,null);
+        assertTrue(denied.contains("INVALID_CODE_REF"));
+        assertFalse(denied.contains(python));
+        verifyNoInteractions(outcomes);
+        when(outcomes.export("alice","notes-id",2)).thenReturn(new WorkspaceOutcomeService.Export(
+                "notes-v2.md","text/markdown","original bytes".getBytes(StandardCharsets.UTF_8)));
+        finalResult = "{\"status\":\"OK\",\"outputs\":[]}";
+        String result = service.run("c2",json.writeValueAsString(Map.of("code","print(1)","inputRefs",List.of(doc))),context,null);
+        assertTrue(result,json.readTree(result).path("ok").asBoolean());
+        assertEquals(1,submissions.size());
+        assertTrue(submissions.get(0).contains("original bytes"));
+        verify(outcomes).export("alice","notes-id",2);
+    }
+
+    @Test
+    public void scopedFlowReferencesAreResolvedBeforeSubmittingToRunner() throws Exception {
+        var view = new cn.bugstack.ai.domain.agent.service.execute.common.FlowStepOutputs("alice",run);
+        var scope = scope();
+        scope.put(cn.bugstack.ai.domain.agent.service.execute.common.FlowStepOutputs.KEY,view);
+        view.rememberSaved("create_artifact","{\"ok\":true,\"format\":\"CODE\",\"artifactId\":\"a\",\"revision\":3,\"language\":\"python\",\"filename\":\"p.py\"}");
+        view.rememberSaved("run_python","{\"ok\":true,\"files\":[{\"saved\":true,\"artifactId\":\"b\",\"revision\":1,\"name\":\"data.csv\"}]}");
+        String[] lines = view.render(1,"summary",view.finish(""),1800).split("\n");
+        String codeId = json.readTree(lines[1]).path("outputId").asText(), fileId = json.readTree(lines[2]).path("outputId").asText();
+        assertFalse(ISandboxService.DEFINITION.inputSchema().contains("codeRef"));
+        assertTrue(ISandboxService.FLOW_DEFINITION.inputSchema().contains("codeRef"));
+        assertTrue(service.run("c","{\"codeRef\":\"a\"}",scope,null).contains("INVALID_CODE_REF"));
+        assertTrue(service.run("c","{\"codeRef\":\"a\",\"code\":\"print(0)\"}",scope,null).contains("INVALID_ARGUMENTS"));
+        assertTrue(service.run("c","{\"code\":\"print(0)\",\"inputRefs\":[\"b\"]}",scope,null).contains("INVALID_INPUT_FILE"));
+        assertTrue(submissions.isEmpty());
+        when(outcomes.artifact("alice","a",3)).thenReturn(Map.of("format","CODE","content",json.readTree("{\"code\":\"print(123)\",\"language\":\"python\"}")));
+        when(outcomes.export("alice","b",1)).thenReturn(new WorkspaceOutcomeService.Export("data.csv","text/csv","row123".getBytes(StandardCharsets.UTF_8)));
+        finalResult = "{\"status\":\"OK\",\"outputs\":[]}";
+        String result = service.run("c",json.writeValueAsString(Map.of("codeRef",codeId,"inputRefs", List.of(fileId))),scope,null);
+        assertTrue(result,json.readTree(result).path("ok").asBoolean());
+        assertTrue(submissions.get(0).contains("print(123)"));
+        assertTrue(submissions.get(0).contains("row123"));
     }
 
     @Test

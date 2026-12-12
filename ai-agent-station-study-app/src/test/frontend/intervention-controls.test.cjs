@@ -43,9 +43,9 @@ for (const [label, fetch] of [
 test('success validates payload and acknowledges request without claiming effect',async()=>{
   let posted; const f=fixture(async(url,options)=>{posted={url,body:JSON.parse(options.body)};return ok();});
   f.elements.msgInput.value='  新条件  '; await f.ctx.steer();
-  assert.equal(posted.url,'/api/v1/agent/steer'); assert.equal(posted.body.idea,'新条件');
+  assert.equal(posted.url,'/api/v1/agent/steer'); assert.equal(posted.body.idea,'新条件'); assert.equal(posted.body.runId,'r1');
   assert.equal(f.elements.msgInput.value,''); assert.match(f.elements.interveneStatus.textContent,/请求已提交/);
-  await f.ctx.answerNow(); assert.equal(posted.url,'/api/v1/agent/answer_now');
+  await f.ctx.answerNow(); assert.equal(posted.url,'/api/v1/agent/answer_now'); assert.equal(posted.body.runId,'r1');
   assert.equal(f.state.finalizing,true); assert.equal(f.elements.answerNowBtn.disabled,true);
   assert.equal(f.elements.steerBtn.disabled,true);
 });

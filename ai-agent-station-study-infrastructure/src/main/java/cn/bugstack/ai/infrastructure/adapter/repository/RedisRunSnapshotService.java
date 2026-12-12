@@ -5,6 +5,7 @@ import cn.bugstack.ai.domain.agent.service.execute.event.RunEventRecord;
 import cn.bugstack.ai.domain.agent.service.execute.snapshot.RunSnapshot;
 import cn.bugstack.ai.domain.agent.service.execute.snapshot.RunSnapshotService;
 import cn.bugstack.ai.domain.agent.service.execute.snapshot.RunStepSnapshot;
+import cn.bugstack.ai.domain.agent.service.execute.snapshot.FlowOutputRef;
 import cn.bugstack.ai.domain.agent.service.execute.snapshot.ToolEvidenceRecord;
 import com.alibaba.fastjson.JSON;
 import lombok.extern.slf4j.Slf4j;
@@ -63,6 +64,16 @@ public class RedisRunSnapshotService implements RunSnapshotService {
     private int maxToolEvidencePerRun = 100;
     @Value("${agent.tool-results.max-stored-bytes-per-run:8388608}")
     private int maxToolEvidenceBytesPerRun = 8388608;
+
+    // DAG siblings execute on the same worker. Serialize metadata read/merge/write per stripe
+    // so one completion cannot erase another's content or receipts. Evidence and timeline have their own keys.
+    private final java.util.concurrent.locks.ReentrantLock[] metadataLocks =
+            java.util.stream.IntStream.range(0, 256).mapToObj(i -> new java.util.concurrent.locks.ReentrantLock())
+                    .toArray(java.util.concurrent.locks.ReentrantLock[]::new);
+
+    private java.util.concurrent.locks.ReentrantLock lockFor(String runId) {
+        return metadataLocks[runId.hashCode() & (metadataLocks.length - 1)];
+    }
 
     private static final DefaultRedisScript<Long> SAVE_TOOL_EVIDENCE = new DefaultRedisScript<>("""
         local raw = redis.call('GET', KEYS[1])
@@ -141,10 +152,27 @@ public class RedisRunSnapshotService implements RunSnapshotService {
             snapshot.setUpdatedAt(now);
             snapshot.setExpiresAt(now + Math.max(60, ttlSeconds) * 1000L);
             save(snapshot);
+            publishStatus(snapshot);
             indexBySession(snapshot);
             indexByUser(snapshot);
         } catch (Exception e) {
             log.warn("[RunSnapshot] startRun failed runId={} err={}", request.getRunId(), e.getMessage());
+        }
+    }
+
+    @Override
+    public Optional<String> findStatus(String runId) {
+        if (blank(runId)) return Optional.empty();
+        try {
+            // Only eval sessions have a status sidecar. Legacy snapshots still work and polls
+            // never refresh the TTL of all the run's keys.
+            String status = stringRedisTemplate.opsForValue().get(statusKey(runId));
+            if (!blank(status)) return Optional.of(status);
+            String metadata = stringRedisTemplate.opsForValue().get(key(runId));
+            return blank(metadata) ? Optional.empty() : Optional.ofNullable(JSON.parseObject(metadata).getString("status"));
+        } catch (RuntimeException failure) {
+            log.warn("[RunSnapshot] status unavailable runId={}", runId, failure);
+            return Optional.empty();
         }
     }
 
@@ -266,9 +294,17 @@ public class RedisRunSnapshotService implements RunSnapshotService {
                            Integer stepNo,
                            String content,
                            String status) {
+        recordStepWithOutputs(runId, stepId, title, type, stepNo, content, status, null);
+    }
+
+    @Override
+    public void recordStepWithOutputs(String runId, String stepId, String title, String type, Integer stepNo,
+                                      String content, String status, List<FlowOutputRef> outputs) {
         if (blank(runId) || blank(content)) {
             return;
         }
+        var lock = lockFor(runId);
+        lock.lock();
         try {
             RunSnapshot snapshot = findMetadata(runId).orElseGet(() -> {
                 long now = System.currentTimeMillis();
@@ -303,6 +339,7 @@ public class RedisRunSnapshotService implements RunSnapshotService {
             step.setType(type);
             step.setStatus(!blank(status) ? status : STATUS_COMPLETED);
             step.setContent(clipped);
+            step.setOutputs(outputs);
             step.setPreview(preview(clipped));
             step.setInherited(Boolean.FALSE);
             step.setUpdatedAt(now);
@@ -311,6 +348,8 @@ public class RedisRunSnapshotService implements RunSnapshotService {
             save(snapshot);
         } catch (Exception e) {
             log.warn("[RunSnapshot] recordStep failed runId={} stepId={} err={}", runId, stepId, e.getMessage());
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -319,6 +358,8 @@ public class RedisRunSnapshotService implements RunSnapshotService {
         if (blank(runId) || needs == null || needs.isEmpty()) {
             return;
         }
+        var lock = lockFor(runId);
+        lock.lock();
         try {
             RunSnapshot snapshot = findMetadata(runId).orElse(null);
             if (snapshot == null) {
@@ -338,6 +379,8 @@ public class RedisRunSnapshotService implements RunSnapshotService {
             save(snapshot);
         } catch (Exception e) {
             log.warn("[RunSnapshot] recordExtraToolNeeds failed runId={} err={}", runId, e.getMessage());
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -465,6 +508,8 @@ public class RedisRunSnapshotService implements RunSnapshotService {
         if (blank(runId) || stepsMap == null || stepsMap.isEmpty()) {
             return;
         }
+        var lock = lockFor(runId);
+        lock.lock();
         try {
             RunSnapshot snapshot = findMetadata(runId).orElse(null);
             if (snapshot == null) {
@@ -492,6 +537,8 @@ public class RedisRunSnapshotService implements RunSnapshotService {
             save(snapshot);
         } catch (Exception e) {
             log.warn("[RunSnapshot] recordFlowPlan failed runId={} err={}", runId, e.getMessage());
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -505,6 +552,8 @@ public class RedisRunSnapshotService implements RunSnapshotService {
         if (blank(runId) || blank(stepContent)) {
             return;
         }
+        var lock = lockFor(runId);
+        lock.lock();
         try {
             RunSnapshot snapshot = findMetadata(runId).orElseGet(() -> {
                 long now = System.currentTimeMillis();
@@ -545,6 +594,8 @@ public class RedisRunSnapshotService implements RunSnapshotService {
             save(snapshot);
         } catch (Exception e) {
             log.warn("[RunSnapshot] recordStepContent failed runId={} stepId={} err={}", runId, stepId, e.getMessage());
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -553,6 +604,8 @@ public class RedisRunSnapshotService implements RunSnapshotService {
         if (blank(runId)) {
             return;
         }
+        var lock = lockFor(runId);
+        lock.lock();
         try {
             RunSnapshot snapshot = findMetadata(runId).orElse(null);
             if (snapshot == null) {
@@ -560,10 +613,16 @@ public class RedisRunSnapshotService implements RunSnapshotService {
             }
             snapshot.setStatus(!blank(status) ? status : snapshot.getStatus());
             snapshot.setLastError(lastError);
+            var runtime = cn.bugstack.ai.domain.agent.service.execute.common.RunBudgetRegistry.find(runId);
+            if (runtime != null && java.util.Objects.equals(snapshot.getUserId(), runtime.ownerUserId()))
+                snapshot.setDelivery(runtime.delivery().snapshot());
             snapshot.setUpdatedAt(System.currentTimeMillis());
             save(snapshot);
+            publishStatus(snapshot);
         } catch (Exception e) {
             log.warn("[RunSnapshot] markStatus failed runId={} status={} err={}", runId, status, e.getMessage());
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -677,6 +736,8 @@ public class RedisRunSnapshotService implements RunSnapshotService {
                     .inherited(Boolean.TRUE)
                     .preview(step.getPreview())
                     .content(step.getContent())
+                    .outputs(step.getOutputs() == null ? null : step.getOutputs().stream()
+                            .filter(o -> o != null && o.getArtifactId() != null).toList())
                     .stepContent(step.getStepContent())
                     .createdAt(step.getCreatedAt())
                     .updatedAt(step.getUpdatedAt())
@@ -1038,6 +1099,19 @@ public class RedisRunSnapshotService implements RunSnapshotService {
 
     private String key(String runId) {
         return keyPrefix + runId;
+    }
+
+    private String statusKey(String runId) { return keyPrefix + "status:" + runId; }
+
+    private void publishStatus(RunSnapshot snapshot) {
+        if (snapshot.getSessionId() == null || !snapshot.getSessionId().startsWith("eval-")) return;
+        try {
+            stringRedisTemplate.opsForValue().set(statusKey(snapshot.getRunId()), snapshot.getStatus(), runTtl());
+        } catch (RuntimeException unavailable) {
+            // The metadata remains authoritative. Never leave a stale RUNNING marker after a failed write.
+            try { stringRedisTemplate.delete(statusKey(snapshot.getRunId())); } catch (RuntimeException ignored) { }
+            log.warn("[RunSnapshot] eval status cache unavailable runId={}", snapshot.getRunId());
+        }
     }
 
     private String timelineKey(String runId) {

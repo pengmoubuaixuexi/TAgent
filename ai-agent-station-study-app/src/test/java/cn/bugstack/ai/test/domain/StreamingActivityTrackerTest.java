@@ -27,6 +27,83 @@ import static org.junit.Assert.*;
 
 public class StreamingActivityTrackerTest {
 
+    private StreamingActivityTracker.Activity streamed(String sse) throws Exception {
+        var activity = StreamingActivityTracker.start("tool-stream");
+        var request = ClientRequest.create(HttpMethod.GET, URI.create("http://localhost/chat")).build();
+        try (var ignored = StreamingActivityTracker.scope(activity)) {
+            var response = new ReasoningContentFilter().filter(request, req -> Mono.just(
+                    ClientResponse.create(HttpStatus.OK).body(sse).build())).block();
+            assertNotNull(response);
+            assertEquals(sse, response.bodyToMono(String.class).block());
+        }
+        return activity;
+    }
+
+    private static final String ARGUMENT = "data: {\"choices\":[{\"delta\":{\"tool_calls\":["
+            + "{\"index\":0,\"function\":{\"name\":\"custom_tool\",\"arguments\":\"{\"}}]}}]}\r\n\r\n";
+
+    @Test public void providerCommentsExtendOnlyAnActiveToolArgumentGapAndNeverMoveTheHardDeadline() throws Exception {
+        var idle = Duration.ofSeconds(120);
+        var active = streamed(ARGUMENT + ": PROCESSING\r\n\r\n: ping\r\n\r\n");
+        ageLastActivity(active, Duration.ofSeconds(125));
+        assertFalse(active.isIdle(idle));
+        assertFalse(active.hasToolActivity());
+        ageLastActivity(active, Duration.ofSeconds(301));
+        active.markProviderHeartbeat();
+        assertTrue("continuous keepalives cannot renew the cap", active.isIdle(idle));
+        active.markModelOutput(false,true);
+        assertFalse("a genuine argument fragment advances the clock",active.isIdle(idle));
+        ageLastActivity(active, Duration.ofSeconds(121));
+        assertTrue("previous heartbeat cannot cover a subsequent silent gap",active.isIdle(idle));
+    }
+
+    @Test public void missingHeartbeatTextReasoningMetadataAndClosedToolCallsKeepNormalIdleLimit() throws Exception {
+        for (String stream : new String[] {
+                ARGUMENT, ARGUMENT + "data: {\"choices\":[]}\n\n",
+                ARGUMENT + "data: [DONE]\n\n: ping\n\n",
+                ARGUMENT + "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n: ping\n\n",
+                ARGUMENT + "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n: ping\n\n",
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n\n: PROCESSING\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"start\"}}]}\n\n"
+                        + "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0}]}}]}\n\n: ping\n\n"}) {
+            var activity = streamed(stream);
+            ageLastActivity(activity, Duration.ofSeconds(121));
+            assertTrue(stream, activity.isIdle(Duration.ofSeconds(120)));
+        }
+    }
+
+    @Test public void heartbeatGraceExpiresOnDisconnectAndCannotLeakIntoToolOrFollowingRequest() throws Exception {
+        var activity = streamed(ARGUMENT + ": PROCESSING\n\n");
+        var idle = Duration.ofSeconds(120);
+        ageLastActivity(activity, Duration.ofSeconds(180));
+        org.springframework.test.util.ReflectionTestUtils.setField(activity, "lastArgumentHeartbeatNanos",
+                System.nanoTime() - Duration.ofSeconds(121).toNanos());
+        assertTrue(activity.isIdle(idle));
+        activity.markModelOutput(false,true);
+        activity.markProviderHeartbeat();
+        try (var ignored = activity.executingTool("custom")) {
+            activity.markProviderHeartbeat();
+        }
+        ageLastActivity(activity, Duration.ofSeconds(122));
+        assertTrue(activity.isIdle(idle));
+        activity.markModelOutput(false,true);
+        activity.beginModelRequest();
+        activity.markProviderHeartbeat();
+        ageFirstResponse(activity, Duration.ofSeconds(301));
+        assertTrue(activity.isIdle(idle));
+    }
+
+    @Test public void configuredToolArgumentCapCancelsTheActualStream() throws Exception {
+        var activity = streamed(ARGUMENT + ": heartbeat\n\n");
+        ageLastActivity(activity, Duration.ofSeconds(160));
+        var failure = assertThrows(RuntimeException.class, () -> StreamingActivityTracker.timeoutOnInactivity(
+                Flux.never(), activity, Duration.ofSeconds(120), Duration.ofSeconds(300),
+                Duration.ofSeconds(300), Duration.ofSeconds(150)).blockLast(Duration.ofSeconds(6)));
+        assertTrue(hasCause(failure, StreamingActivityTracker.WaitTimeoutException.class));
+        assertTrue(failure.toString(),failure.toString().contains("150"));
+        assertTrue(activity.isCancelled());
+    }
+
     @Test
     public void decodedResponsesRenewOnlyTheirOwnAttemptWatchdog() throws Exception {
         StreamingActivityTracker.Activity active = StreamingActivityTracker.start("flow-step-1");

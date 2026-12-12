@@ -264,6 +264,7 @@ public class MeteredToolCallback implements ToolCallback, McpClientRegistry.Orig
         if (toolContext == null || toolContext.getContext() == null
                 || (!toolContext.getContext().containsKey(ToolContext.TOOL_CALL_HISTORY)
                 && !toolContext.getContext().containsKey(StreamingActivityTracker.CONTEXT_KEY)
+                && !toolContext.getContext().containsKey(FlowStepOutputs.KEY)
                 && !toolContext.getContext().containsKey(ArtifactToolRecovery.CONTEXT_KEY))) {
             return toolContext;
         }
@@ -271,6 +272,7 @@ public class MeteredToolCallback implements ToolCallback, McpClientRegistry.Orig
         safe.remove(ToolContext.TOOL_CALL_HISTORY);
         safe.remove(StreamingActivityTracker.CONTEXT_KEY);
         safe.remove(ArtifactToolRecovery.CONTEXT_KEY);
+        safe.remove(FlowStepOutputs.KEY);
         log.debug("[MeteredToolCallback] stripped private runtime context from MCP metadata tool={}", safeName());
         return new ToolContext(safe);
     }
@@ -451,6 +453,8 @@ public class MeteredToolCallback implements ToolCallback, McpClientRegistry.Orig
             boolean routeCompacted = !stringEquals(routeSummary, rawResult);
             String result = normalizeToolResult(name, routeSummary);
             if (resultService != null) result = resultService.project(name, rawResult, result, stored);
+            FlowStepOutputs outputs = FlowStepOutputs.from(resultScope);
+            if (outputs != null) outputs.rememberEvidence(name, stored, result);
             returnedResultChars = result == null ? 0 : result.length();
             // Route summaries drop geometry/intermediate stops only from the model context.
             // Preserve the full source result in the existing evidence/resultRef store.

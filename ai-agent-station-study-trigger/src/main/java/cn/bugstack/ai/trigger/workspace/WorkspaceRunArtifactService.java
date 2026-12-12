@@ -62,12 +62,37 @@ public class WorkspaceRunArtifactService implements RunArtifactService {
                     """).build();
     }
 
+    @Override public String readOutput(String userId, String artifactId, int revision) {
+        Map<String,Object> saved = outcomes.artifact(userId, artifactId, revision);
+        JsonNode content = (JsonNode) saved.get("content");
+        return switch (String.valueOf(saved.get("format"))) {
+            case "CODE" -> content.path("code").asText(null);
+            case "MARKDOWN" -> content.path("markdown").asText(null);
+            case "TABLE" -> content.toString();
+            default -> null;
+        };
+    }
+
     @Override public String create(String toolCallId,String arguments,Map<String,Object> context) {
         if(context==null||Boolean.TRUE.equals(context.get(MeteredToolCallback.DEBUG_READ_ONLY_KEY))
                 ||Boolean.TRUE.equals(context.get("agent.eval"))||Boolean.TRUE.equals(context.get("agent.evaluation")))
             return error("ARTIFACT_SCOPE_UNAVAILABLE","调试或评测模式不能创建个人产物");
         String runId=text(context,"agent.run_id"),userId=text(context,"userId"),sessionId=text(context,"sessionId");
-        if(runId==null||userId==null||runId.startsWith("eval-")||sessionId!=null&&sessionId.startsWith("eval-"))
+        if (runId != null && userId != null && sessionId != null && sessionId.startsWith("eval-")) {
+            // Preserve the read-only contract. Check shape only; a validated draft is not a saved artifact.
+            boolean valid = false;
+            try {
+                if (arguments != null && arguments.length() <= 220_000) {
+                    JsonNode input = json.readTree(arguments);
+                    outcomes.validateDraft(input);
+                    valid = true;
+                }
+            } catch (Exception invalid) { /* no user data, credentials or raw model output in diagnostics */ }
+            return encode(Map.of("ok", false, "error", "ARTIFACT_SCOPE_UNAVAILABLE", "evaluationCheck", valid,
+                    "nextAction", "评测不保存个人产物，请直接返回正文，不要重试保存或提供下载链接。",
+                    "message", valid ? "产物格式校验通过，未保存" : "产物格式未通过校验，未保存"));
+        }
+        if(runId==null||userId==null||runId.startsWith("eval-"))
             return error("ARTIFACT_SCOPE_UNAVAILABLE","当前调用缺少可保存产物的个人任务上下文");
         try {
             var budget=RunBudgetRegistry.find(Map.of("agent.run_id",runId,"userId",userId));

@@ -203,6 +203,7 @@ public class EvalTraceCodecTest {
         snapshot.getFlowPlanDependencies().put(1, Set.of());
         snapshot.getFlowPlanDependencies().put(2, Set.of(1));
         RunSnapshot restored = JSON.parseObject(JSON.toJSONString(snapshot), RunSnapshot.class);
+        when(snapshots.findStatus(anyString())).thenReturn(Optional.of(restored.getStatus()));
         when(snapshots.find(anyString())).thenReturn(Optional.of(restored));
         AiEvalCase evalCase = AiEvalCase.builder().caseId("case-1").question("测试问题").sequenceNo(1)
                 .configJson("{}").build();
